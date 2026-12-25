@@ -262,7 +262,8 @@ pub(crate) struct State {
     pub(crate) sel_anchor: Option<usize>,
     /// (track, timestamp) of the previous click, for manual double-click timing
     pub(crate) last_click: Option<(usize, u64)>,
-    /// 正在拖动的滑块（音量 / 底栏进度 / 沉浸页进度）；None = 没在拖
+    /// 正在拖动的滑块（音量 / 底栏进度 / 沉浸页进度）；None = 没在拖。
+    /// 由 `event::slider` 统一读写，绘制侧通过 `dragging_*` 查询。
     pub(crate) drag_slider: Option<SliderKind>,
     /// 静音前的音量：喇叭键切换静音 / 恢复时用
     pub(crate) vol_before_mute: f32,

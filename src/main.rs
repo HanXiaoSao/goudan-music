@@ -23,6 +23,7 @@ use crate::search_edit::{create_search_edit, create_playlist_edit, edit_pending_
 pub(crate) mod render;
 pub(crate) mod scan;
 pub(crate) mod scan_cache;
+/// 滑块轨道几何与命中（音量 / 底栏进度 / 沉浸页进度）
 pub(crate) mod slider;
 pub(crate) mod state;
 pub(crate) mod theme;
