@@ -1,6 +1,6 @@
 //! 轻量按天日志（纯 std，无第三方依赖）。
 //!
-//! 写入 `%APPDATA%/RustPlayer/logs/rustplayer-YYYY-MM-DD.log`，保留最近 7 天。
+//! 写入 `%APPDATA%/GoudanMusic/logs/goudanmusic-YYYY-MM-DD.log`，保留最近 7 天。
 //! 只记录关键事件（启动/扫描/播放错误/配置保存失败/热键），不进入音频实时回调。
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -44,7 +44,7 @@ fn write(level: &str, msg: &str) {
     }
     let (date, time) = stamp();
     prune(&dir, &date);
-    let path = dir.join(format!("rustplayer-{date}.log"));
+    let path = dir.join(format!("goudanmusic-{date}.log"));
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(f, "{} [{level}] {}", time, msg);
     }
@@ -54,7 +54,7 @@ fn prune(dir: &std::path::Path, today: &str) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     let mut days: Vec<String> = rd.flatten().filter_map(|e| {
         let name = e.file_name().to_string_lossy().to_string();
-        let rest = name.strip_prefix("rustplayer-")?.strip_suffix(".log")?;
+        let rest = name.strip_prefix("goudanmusic-")?.strip_suffix(".log")?;
         (rest.len() == 10).then(|| rest.to_string())
     }).collect();
     days.sort();
@@ -62,7 +62,7 @@ fn prune(dir: &std::path::Path, today: &str) {
     let excess = days.len().saturating_sub(7);
     for d in days.into_iter().take(excess) {
         if d != today {
-            let _ = fs::remove_file(dir.join(format!("rustplayer-{d}.log")));
+            let _ = fs::remove_file(dir.join(format!("goudanmusic-{d}.log")));
         }
     }
 }

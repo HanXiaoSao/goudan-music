@@ -1,5 +1,5 @@
 param(
-    [string]$ExePath = (Join-Path $PSScriptRoot 'target\release\RustPlayer.exe'),
+    [string]$ExePath = (Join-Path $PSScriptRoot 'target\release\goudan-music.exe'),
     [string]$OutDir = (Join-Path $PSScriptRoot 'target\smoke')
 )
 

@@ -1,7 +1,7 @@
-# RustPlayer 开发规范
+# 狗蛋音乐（GoudanMusic）开发规范
 
 > 本仓库唯一的开发规范。`README.md` 面向使用者，本文 §13 做设计稿还原的任务跟踪；两者冲突以本文为准。
-> 版本 `0.1.0`（未发布）。Windows 本地音乐播放器，Rust + Win32 + GDI/GDI+ 全自绘，零 UI 框架。
+> 版本 `0.1.0`（未发布）。产品显示名「狗蛋音乐 / GoudanMusic」，GitHub 仓库与 Cargo 包/可执行名为 `goudan-music`，配置目录 `%APPDATA%\GoudanMusic` 并自动迁移旧 `RustPlayer` 配置。Windows 本地音乐播放器，Rust + Win32 + GDI/GDI+ 全自绘，零 UI 框架。
 > 设计稿：`rustplayer-UI/modern-mainstream.html`（1200×800 基准，深色默认，紫青渐变强调色）。
 
 ---
@@ -257,7 +257,7 @@ cargo check                  # 必须 0 error 0 warning
 cargo clippy --all-targets -- -D warnings  # 必须 0 warning
 cargo test                   # 当前 87 项全绿
 cargo build --release        # 交付前必须过
-.\package.ps1                # 发布打包 → dist\RustPlayer-v<version>-win64.zip
+.\package.ps1                # 发布打包 → dist\goudan-music-v<version>-win64.zip
 powershell -ExecutionPolicy Bypass -File .\smoke.ps1  # 自动 UI 冒烟：设置页/沉浸页/内存/句柄
 ```
 
@@ -486,7 +486,7 @@ powershell -ExecutionPolicy Bypass -File .\smoke.ps1  # 自动 UI 冒烟：设�
 - [x] **沉浸页体验修复**：背景改为 1/4 分辨率 + 强箱式模糊 + HALFTONE 放大消除像素马赛克；未选中歌词对比度提高（邻近 0.90 / 其余 0.70，深色 `scrim` 128→160）；歌词可见范围顶部 140、底部 `h-80`，当前播放句始终整窗垂直居中（`imm_lyric_mid = h*0.5`）；双语固定上下两排（上原文下翻译），歌词解析支持 CJK↔拉丁双向自动拆分与无空格 `/`；歌词菜单入口改为右下角系统文本行图标（`Icon::Lyric` 主码位 E7BC，备选 E8A1），点击向上展开「原文 / 双语 / 翻译」列表；切到无译文歌曲的双语/翻译模式时 OSD 明确提示。
 - [x] **设计稿与文档同步**：`rustplayer-UI/modern-mainstream.html` 对齐实际软件全部页面与设置项；`README.md`、本文 §0–§13 同步最新代码规模、配置键、缓存 `SCN6`、接线现状与测试数量。
 - [x] **DPI 缩放**：新增 `platform::{ui_scale, init_ui_scale}` 与 `render::{logical_size, logical_xy, invalidate_logical}`，GDI+ 世界变换 + GDI 出口统一缩放，`RUSTPLAYER_UI_SCALE` 可强制预览；150% 实机截图与点击命中已验证。
-- [x] **发布打包**：新增 `package.ps1`（读取 `Cargo.toml` 版本，生成 `dist/RustPlayer-v<version>-win64.zip`，含 exe + README）与 `.github/workflows/release.yml`（tag `v*` / 手动触发，测试 + 打包 + Release）；`.gitignore` 忽略 `/dist`。
+- [x] **发布打包**：新增 `package.ps1`（读取 `Cargo.toml` 版本，生成 `dist/goudan-music-v<version>-win64.zip`，含 exe + README）与 `.github/workflows/release.yml`（tag `v*` / 手动触发，测试 + 打包 + Release）；`.gitignore` 忽略 `/dist`。
 - [x] **性能实测**：1200×800 / 100% 缩放下 Private Bytes 启动约 11.3MB、常态约 11.1MB、播放约 11.5MB；空闲/最小化 0 CPU、播放约单核 1%，悬停与滚轮无空动画、停止后 CPU 回到 0；数据已写入 README 与 §0。
 - [x] **详情页随机播放与整组加入歌单**：`State::shuffle_visible` 把当前歌手/专辑整组曲目洗牌进队列并切到随机模式；详情页新增「随机播放全部」按钮（`DETAIL_SHUFFLE`），原「加入歌单」保持整组加入并经歌单选择弹层；新增按钮布局单测（900/1200 宽不越界不重叠）。
 - [x] **UI 视觉精修（六项）**：图标统一（移除 Wave，改用 `widgets::eq_bars` 均衡器，歌词图标 E7BC，音频页用 Volume）；排版与对比度（加深 t2/t3、行标题 13/600、副信息 12、表头 11/600、设置标题 23/700 与行标题 13）；层次感（卡片上亮下暗渐变、Hero/详情顶部高光+底部压暗、Hero 封面阴影、详情封面淡描边、网格/播放键悬浮投影）；沉浸页上下暗角与菜单高亮条；响应式（最小窗 960×640、900/1200 宽底栏与详情按钮不重叠）；动效（播放键按压 0.97 回弹缩放，沿用页面/弹层淡入与滚动缓动）。

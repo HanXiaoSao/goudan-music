@@ -77,7 +77,7 @@ unsafe fn draw_close_dialog(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     fill_round(g, cx, cy, cw, ch, 14.0, g_panel());
 
     // 标题
-    text(hdc, "退出 RustPlayer？", (cx + 20.0) as i32, (cy + 22.0) as i32, c_text(), 16, 700);
+    text(hdc, "退出狗蛋音乐？", (cx + 20.0) as i32, (cy + 22.0) as i32, c_text(), 16, 700);
     // 说明
     text(hdc, "关闭窗口后音乐将停止播放。", (cx + 20.0) as i32, (cy + 52.0) as i32,
          c_mute(), 11, 400);

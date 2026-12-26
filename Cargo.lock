@@ -3,18 +3,6 @@
 version = 4
 
 [[package]]
-name = "RustPlayer"
-version = "0.1.0"
-dependencies = [
- "cpal",
- "native-windows-gui",
- "pinyin",
- "symphonia",
- "winapi",
- "winresource",
-]
-
-[[package]]
 name = "alsa"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -217,6 +205,18 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "goudan-music"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "native-windows-gui",
+ "pinyin",
+ "symphonia",
+ "winapi",
+ "winresource",
 ]
 
 [[package]]

@@ -1,4 +1,5 @@
-//! Persistent settings: `%APPDATA%\RustPlayer\config.json`
+//! Persistent settings: `%APPDATA%\GoudanMusic\config.json`
+//! (migrates from legacy `%APPDATA%\RustPlayer\config.json` on first run)
 //!
 //! No serde, no extra crate: the file is a flat object of bools, numbers, one
 //! nested rect and one array of strings, so a small hand-written reader is
@@ -174,8 +175,8 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn dir() -> PathBuf {
-        let base = std::env::var("APPDATA")
+    fn base_dir() -> PathBuf {
+        std::env::var("APPDATA")
             .ok()
             .map(PathBuf::from)
             .or_else(|| {
@@ -183,8 +184,15 @@ impl Config {
                     PathBuf::from(p).join("AppData").join("Roaming")
                 })
             })
-            .unwrap_or_else(|| PathBuf::from("."));
-        base.join("RustPlayer")
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    pub fn dir() -> PathBuf {
+        Self::base_dir().join("GoudanMusic")
+    }
+
+    pub(crate) fn legacy_dir() -> PathBuf {
+        Self::base_dir().join("RustPlayer")
     }
 
     pub fn path() -> PathBuf {
@@ -192,7 +200,19 @@ impl Config {
     }
 
     pub fn load() -> Config {
-        let Ok(text) = fs::read_to_string(Self::path()) else { return Config::default() };
+        let path = Self::path();
+        if !path.exists() {
+            // 首次从 RustPlayer 升级：迁移旧配置，避免丢失歌单、窗口和音量。
+            let legacy = Self::legacy_dir().join("config.json");
+            if let Ok(text) = fs::read_to_string(&legacy) {
+                let cfg = Self::from_text(text.trim_start_matches('\u{feff}'));
+                if cfg.save() {
+                    crate::log::info("已从旧目录 RustPlayer 迁移配置到 GoudanMusic");
+                }
+                return cfg;
+            }
+        }
+        let Ok(text) = fs::read_to_string(&path) else { return Config::default() };
         // a BOM would make the first byte unmatchable; editors like to add one
         Self::from_text(text.trim_start_matches('\u{feff}'))
     }

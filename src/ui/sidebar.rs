@@ -76,8 +76,8 @@ pub(crate) unsafe fn draw_sidebar(g: *mut c_void, hdc: HDC, s: &State, l: &Layou
         crate::theme::g_accent(), crate::theme::g_accent2());
     draw_icon(g, hdc, Icon::Disc, bx + 17.0, by + 17.0, 19.0,
               crate::theme::g_on_accent());
-    text_center_y(hdc, "RustPlayer", bx + 45.0, by + 11.0, c_text(), F_LG + 1, W_BOLD);
-    text_center_y(hdc, "你的音乐，你的节奏", bx + 45.0, by + 26.0, c_mute(), F_10, W_REG);
+    text_center_y(hdc, "狗蛋音乐", bx + 45.0, by + 11.0, c_text(), F_LG + 1, W_BOLD);
+    text_center_y(hdc, "GOUDANMUSIC · 内存很狠", bx + 45.0, by + 26.0, c_mute(), F_10, W_REG);
 
     // 分组标签：设计稿 `.navgroup{padding:0 12px;margin:14px 0 8px}`
     label(hdc, "发现", l.side_x + 26.0, l.side_y + 99.0, 80.0, c_mute(), F_10, W_SEMI);

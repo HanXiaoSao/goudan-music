@@ -1,16 +1,16 @@
 [package]
-name = "RustPlayer"
+name = "goudan-music"
 version = "0.1.0"
 edition = "2021"
 # `cargo run` used to fail with "could not determine which binary to run" because
 # the crate exposed three targets. The two stage-0 baselines (RustPlayerGdi,
 # RustPlayerD2d) and their sources are gone, so this crate builds exactly one
 # binary; `default-run` keeps `cargo run` unambiguous if a second one ever returns.
-default-run = "RustPlayer"
+default-run = "goudan-music"
 
 # The single entry point of the application.
 [[bin]]
-name = "RustPlayer"
+name = "goudan-music"
 path = "src/main.rs"
 
 [build-dependencies]

@@ -668,8 +668,8 @@ unsafe fn draw_about(g: *mut c_void, hdc: HDC, _s: &State, x: f32, y: f32, l: &L
     crate::render::gfx::fill_round_grad(g, x + 22.0, cy + 22.0, 46.0, 46.0, 12.0,
         g_accent(), g_accent2());
     draw_icon(g, hdc, Icon::Disc, x + 45.0, cy + 45.0, 22.0, g_on_accent());
-    label(hdc, "RustPlayer", x + 80.0, cy + 38.0, 200.0, c_text(), F_XL, W_BOLD);
-    label(hdc, "纯净的本地音乐播放器", x + 80.0, cy + 58.0, 300.0, c_mute(), F_XS, W_REG);
+    label(hdc, "狗蛋音乐", x + 80.0, cy + 38.0, 200.0, c_text(), F_XL, W_BOLD);
+    label(hdc, "GoudanMusic · 名字很土，内存很狠的 Windows 音乐播放器", x + 80.0, cy + 58.0, 460.0, c_mute(), F_XS, W_REG);
     let infos = [
         ("版本", "0.1.0"),
         ("界面", "Windows 原生自绘"),

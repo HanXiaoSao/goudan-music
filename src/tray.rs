@@ -110,7 +110,7 @@ unsafe fn set_w(buf: &mut [u16], s: &str) {
 }
 
 /// 托盘诊断日志：`NIM_ADD` 失败时系统不给任何反馈，只能靠这里落盘。
-/// 写到 `%APPDATA%/RustPlayer/tray.log`，格式简单、可追加、不参与业务。
+/// 写到 `%APPDATA%/GoudanMusic/tray.log`，格式简单、可追加、不参与业务。
 fn log(msg: &str) {
     // 终端 + 文件双写：文件万一写不出来（权限/杀软），cargo run 的窗口里也能看到
     eprintln!("[tray] {}", msg);
@@ -165,7 +165,7 @@ unsafe fn add_once(hwnd: HWND, cb: u32, flags: u32, icon: HICON, tip: &str) -> (
 /// 我们的主窗口有问题（子类化 / 样式），还是整个环境拒绝（UIPI / 第三方任务栏）。
 unsafe fn probe_plain_window(icon: HICON) -> bool {
     let hinst = GetModuleHandleW(ptr::null());
-    let cls = wide("RustPlayerTrayProbe");
+    let cls = wide("GoudanMusicTrayProbe");
     let mut wc: WNDCLASSW = std::mem::zeroed();
     wc.lpfnWndProc = Some(DefWindowProcW);
     wc.hInstance = hinst;
@@ -207,10 +207,10 @@ unsafe fn register(hwnd: HWND) -> bool {
     // 逐项排除：尺寸 → 少一个字段 → 再少一个。哪一档突然成功就说明问题在哪个字段上。
     let full = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     let plans: [(u32, u32, HICON, &str); 5] = [
-        (976, full, icon, "RustPlayer"),
-        (952, full, icon, "RustPlayer"),
+        (976, full, icon, "狗蛋音乐"),
+        (952, full, icon, "狗蛋音乐"),
         (976, NIF_MESSAGE | NIF_ICON, icon, ""),
-        (976, NIF_MESSAGE | NIF_TIP, ptr::null_mut(), "RustPlayer"),
+        (976, NIF_MESSAGE | NIF_TIP, ptr::null_mut(), "狗蛋音乐"),
         (976, NIF_MESSAGE, ptr::null_mut(), ""),
     ];
     for (cb, flags, ic, tip) in plans {
@@ -225,7 +225,7 @@ unsafe fn register(hwnd: HWND) -> bool {
                 n.cbSize = cb;
                 n.uFlags = NIF_ICON | NIF_TIP;
                 n.hIcon = icon;
-                set_w(&mut n.szTip, "RustPlayer");
+                set_w(&mut n.szTip, "狗蛋音乐");
                 Shell_NotifyIconW(NIM_MODIFY, &mut n);
                 log("register: 已用 NIM_MODIFY 补回图标与提示");
             }
@@ -367,7 +367,7 @@ pub(crate) unsafe fn handle_message(hwnd: HWND, msg: UINT, w: WPARAM, l: LPARAM)
     if msg == WM_HIDE_TRAY {
         // 隐藏这个动作在窗口过程里直接做完：不依赖 Notice，才不会"点了没反应"。
         // 成功 → 进托盘；失败 → 主循环看到 `is_hidden() == false`，降级为最小化到任务栏。
-        hide_to_tray(hwnd, "RustPlayer");
+        hide_to_tray(hwnd, "狗蛋音乐");
         PENDING.store(ACT_HIDE, Ordering::SeqCst);
         notify();
         return Some(0);

@@ -1,4 +1,12 @@
-# RustPlayer
+# 狗蛋音乐 · GoudanMusic
+
+<img src="assets/goudan-logo.svg" width="72" alt="狗蛋音乐 Logo" />
+
+**狗蛋音乐 — 名字很土，内存很狠的 Windows 音乐播放器**
+
+**<20MB 内存 / 0 空闲 CPU / 87 项测试**
+
+> GitHub 仓库与 Cargo 包/可执行文件名均为 `goudan-music`（Cargo 不允许包名含空格，英文显示名为 `GoudanMusic`）。首次运行会从旧 `%APPDATA%\RustPlayer` 自动迁移配置与曲库缓存。
 
 Windows 本地音乐播放器，支持 FLAC / MP3 / M4A（AAC 与 ALAC）/ AAC / WAV / OGG Vorbis。纯 Rust + Win32 + GDI/GDI+ 全自绘，不依赖 UI 框架、WebView 或运行时。
 
@@ -49,7 +57,7 @@ powershell -ExecutionPolicy Bypass -File .\smoke.ps1
 .\package.ps1
 ```
 
-产物：`dist\RustPlayer-v<version>-win64.zip`（包含 `RustPlayer.exe` 与 `README.md`）。推送 `v*` 标签或手动触发 `.github/workflows/release.yml` 会在 Windows 上运行测试、打包并上传 GitHub Release；常规提交由 `.github/workflows/ci.yml` 做 Clippy、测试和 release 构建门禁。
+产物：`dist\goudan-music-v<version>-win64.zip`（包含 `goudan-music.exe` 与 `README.md`）。推送 `v*` 标签或手动触发 `.github/workflows/release.yml` 会在 Windows 上运行测试、打包并上传 GitHub Release；常规提交由 `.github/workflows/ci.yml` 做 Clippy、测试和 release 构建门禁。
 
 ## 使用
 
@@ -79,7 +87,7 @@ powershell -ExecutionPolicy Bypass -File .\smoke.ps1
 
 ## 配置
 
-配置在 `%APPDATA%\RustPlayer\config.json`（首次运行自动创建，写入采用临时文件 + 重命名，失败保留旧文件）。
+配置在 `%APPDATA%\GoudanMusic\config.json`（首次运行自动创建，写入采用临时文件 + 重命名，失败保留旧文件）。
 
 | 键 | 默认值 | 说明 |
 |---|---|---|
@@ -106,7 +114,7 @@ powershell -ExecutionPolicy Bypass -File .\smoke.ps1
 | `positions` | `[]` | 按曲目断点续播进度（路径 → 毫秒，上限 200） |
 | `window` / `maximized` | `null` / `false` | 窗口位置与大小 |
 
-曲库缓存在 `%APPDATA%\RustPlayer\scan.bin`（魔数 `SCN6`，含拼音搜索串与文件大小）；启动时读取的缓存会直接交给扫描线程复用。封面缩略图在同目录 `thumbs/`，缓存键包含源文件大小与修改时间，写入后按容量裁剪；日志在 `logs/rustplayer-YYYY-MM-DD.log`（保留 7 天）。删除缓存后下次启动会重扫。配置中音量、播放模式等高频设置会在 180ms 内合并落盘，退出或隐藏到托盘时同步刷新；写入失败记录错误日志并保留旧配置。
+曲库缓存在 `%APPDATA%\GoudanMusic\scan.bin`（魔数 `SCN6`，含拼音搜索串与文件大小）；启动时读取的缓存会直接交给扫描线程复用。封面缩略图在同目录 `thumbs/`，缓存键包含源文件大小与修改时间，写入后按容量裁剪；日志在 `logs/goudanmusic-YYYY-MM-DD.log`（保留 7 天）。删除缓存后下次启动会重扫。配置中音量、播放模式等高频设置会在 180ms 内合并落盘，退出或隐藏到托盘时同步刷新；写入失败记录错误日志并保留旧配置。
 
 ## 目录
 

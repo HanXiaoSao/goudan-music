@@ -125,6 +125,14 @@ fn read_str<R: Read>(r: &mut R) -> Option<String> {
 pub(crate) type CacheMap = HashMap<String, Entry>;
 
 pub(crate) fn load() -> HashMap<String, Entry> {
+    if !path().exists() {
+        let legacy = crate::config::Config::legacy_dir().join("scan.bin");
+        if legacy.exists() {
+            let dir = crate::config::Config::dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::copy(&legacy, path());
+        }
+    }
     let mut map = HashMap::new();
     let Ok(f) = File::open(path()) else { return map };
     let mut r = BufReader::new(f);

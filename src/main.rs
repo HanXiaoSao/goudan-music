@@ -221,7 +221,7 @@ fn main() {
         cfg.volume = 0.8;
     }
     let effective_mode = if cfg.remember_mode { cfg.play_mode.as_str() } else { "loop" };
-    log::info(&format!("启动 RustPlayer：主题={} 密度={} 自动扫描={}",
+    log::info(&format!("启动狗蛋音乐：主题={} 密度={} 自动扫描={}",
         if cfg.dark { "深色" } else { "浅色" }, cfg.density, cfg.auto_scan));
     // 配色方案先落到位：主题一改，标题条 / 侧栏 / 底栏立刻是新配色
     set_dark(cfg.dark);
@@ -293,7 +293,7 @@ fn main() {
         scroll_list_from: 0.0, scroll_list_at: 0, scroll_list_last: 0.0,
         queue_scroll_from: 0.0, queue_scroll_at: 0, queue_scroll_last: 0.0,
     }));
-    // Usage: RustPlayer.exe <folder-or-flac> [start_index]
+    // Usage: goudan-music.exe <folder-or-flac> [start_index]
     let mut paths: Vec<String> = Vec::new();
     let mut start_index = 0usize;
     for a in std::env::args().skip(1) {
@@ -305,7 +305,7 @@ fn main() {
     let mut window = nwg::Window::default();
     nwg::Window::builder()
         .size(((1200.0 * ui_sc) as i32, (800.0 * ui_sc) as i32))
-        .title("RustPlayer - Stage6")
+        .title("狗蛋音乐 — GoudanMusic")
         .flags(nwg::WindowFlags::MAIN_WINDOW | nwg::WindowFlags::VISIBLE)
         .ex_flags(WS_EX_ACCEPTFILES)
         .build(&mut window).expect("window failed");
@@ -1107,7 +1107,7 @@ fn main() {
     nwg::dispatch_thread_events();
     // 托盘图标必须在窗口销毁前移除，否则任务栏会留下一个死图标
     unsafe { tray::remove(wh); crate::hotkeys::unregister_all(wh); }
-    log::info(&format!("退出 RustPlayer：underruns={}", audio.shared.underruns()));
+    log::info(&format!("退出狗蛋音乐：underruns={}", audio.shared.underruns()));
     eprintln!("[audio] underruns: {}", audio.shared.underruns());
     crate::mem::print_peak();
     state.borrow_mut().dispose_all();

@@ -1,6 +1,6 @@
 # package.ps1 - build and package the Windows x64 portable zip
 #   .\package.ps1
-# Output: dist\RustPlayer-v<version>-win64.zip (RustPlayer.exe + README.md)
+# Output: dist\goudan-music-v<version>-win64.zip (goudan-music.exe + README.md)
 param(
     [string]$OutDir = (Join-Path $PSScriptRoot 'dist'),
     [switch]$SkipBuild
@@ -19,15 +19,15 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
 }
 
-$exe = Join-Path $PSScriptRoot 'target\release\RustPlayer.exe'
+$exe = Join-Path $PSScriptRoot 'target\release\goudan-music.exe'
 if (-not (Test-Path $exe)) { throw "Release exe not found: $exe" }
 
-$name = "RustPlayer-v$version-win64"
+$name = "goudan-music-v$version-win64"
 $stage = Join-Path $OutDir $name
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Path $stage | Out-Null
 
-Copy-Item $exe (Join-Path $stage 'RustPlayer.exe')
+Copy-Item $exe (Join-Path $stage 'goudan-music.exe')
 Copy-Item (Join-Path $PSScriptRoot 'README.md') (Join-Path $stage 'README.md')
 
 $zip = Join-Path $OutDir "$name.zip"

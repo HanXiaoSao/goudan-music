@@ -200,7 +200,7 @@ pub(crate) unsafe fn enable_dpi_awareness() {
     }
 }
 
-/// 崩溃落盘：把 panic 信息与 backtrace 追加到 `%APPDATA%/RustPlayer/crash.log`。
+/// 崩溃落盘：把 panic 信息与 backtrace 追加到 `%APPDATA%/GoudanMusic/crash.log`。
 ///
 /// 自绘窗口崩在 USER32/GDI 里时，控制台什么都没有（上次 0xC000041D 只能靠猜）。
 /// hook 内部一律 `let _ =`，绝不能在崩溃路径上再 panic。
