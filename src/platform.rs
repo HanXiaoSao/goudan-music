@@ -3,16 +3,17 @@
 //! 这里只做"和操作系统打交道"的事，不碰业务、不碰绘制。`main.rs` 只负责
 //! 窗口创建与消息循环，把这些一次性系统调用留在这里，入口文件才不会越堆越厚。
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use winapi::ctypes::c_void;
 use winapi::shared::windef::HWND;
 use winapi::um::libloaderapi::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use winapi::um::wingdi::{GetDeviceCaps, LOGPIXELSX};
 use winapi::um::processthreadsapi::GetCurrentProcess;
 use winapi::um::winuser::{
-    GetSystemMetrics, LoadImageW, SendMessageW, SetClassLongPtrW, SM_CXICON, SM_CXSMICON,
-    SM_CYICON, SM_CYSMICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, WM_SETICON,
-    GCLP_HICON, GCLP_HICONSM,
+    GetDC, GetSystemMetrics, LoadImageW, ReleaseDC, SendMessageW, SetClassLongPtrW,
+    SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+    LR_DEFAULTCOLOR, WM_SETICON, GCLP_HICON, GCLP_HICONSM,
 };
 
 use crate::app::wide;
@@ -57,6 +58,48 @@ pub(crate) unsafe fn set_dwm_border(hwnd: HWND) {
 /// 当前窗口外轮廓的圆角半径（Win11 系统圆角 8px；Win10 直角 0）。
 pub(crate) fn frame_corner_radius() -> f32 {
     if FRAME_ROUNDED.load(Ordering::Relaxed) { 8.0 } else { 0.0 }
+}
+
+/// 全局 UI 缩放（DPI/96，千分比存原子量，1.000 = 100%）。所有绘制与命中仍按
+/// 96 DPI 的逻辑像素写，最终由 GDI+/GDI 出口乘以该系数落到物理像素。
+static UI_SCALE: AtomicU32 = AtomicU32::new(1000);
+
+pub(crate) fn ui_scale() -> f32 {
+    UI_SCALE.load(Ordering::Relaxed) as f32 / 1000.0
+}
+
+/// 启动时读取系统 DPI 并初始化缩放；`RUSTPLAYER_UI_SCALE=1.5` 可用于强制预览。
+pub(crate) unsafe fn init_ui_scale() {
+    let mut scale = 1.0f32;
+    if let Ok(v) = std::env::var("RUSTPLAYER_UI_SCALE") {
+        if let Ok(f) = v.trim().parse::<f32>() {
+            if f.is_finite() && f > 0.0 {
+                scale = f.clamp(1.0, 3.0);
+            }
+        }
+    } else {
+        let user32 = LoadLibraryW(wide("user32.dll").as_ptr());
+        let mut dpi = 0u32;
+        if !user32.is_null() {
+            let p = GetProcAddress(user32, c"GetDpiForSystem".as_ptr());
+            if !p.is_null() {
+                let get: unsafe extern "system" fn() -> u32 = std::mem::transmute(p);
+                dpi = get();
+            }
+        }
+        if dpi == 0 {
+            let dc = GetDC(ptr::null_mut());
+            if !dc.is_null() {
+                let d = GetDeviceCaps(dc, LOGPIXELSX);
+                if d > 0 { dpi = d as u32; }
+                ReleaseDC(ptr::null_mut(), dc);
+            }
+        }
+        if (72..=480).contains(&dpi) {
+            scale = dpi as f32 / 96.0;
+        }
+    }
+    UI_SCALE.store((scale * 1000.0).round() as u32, Ordering::Relaxed);
 }
 
 /// 读取 Windows 系统浅色/深色偏好：`Some(true)` = 系统深色。

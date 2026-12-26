@@ -39,6 +39,9 @@ unsafe fn side_row(
         fill_round(g, x, y, w, h, R_MD, g_hover_bg());
     }
     let cy = y + h * 0.5;
+    if active {
+        fill_round(g, x + 2.0, cy - 8.0, 3.0, 16.0, 1.5, g_accent());
+    }
     // 设计稿 `.nav{padding:0 12px;gap:12px}`：图标 16 在 12..28，文字从 12+16+12 = 40 起
     let tx = if icon.is_some() || dot.is_some() { x + 40.0 } else { x + 12.0 };
     if let Some(ic) = icon {

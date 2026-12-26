@@ -4,10 +4,7 @@ use winapi::shared::windef::{HDC, HWND};
 use winapi::um::winuser::{GetFocus, IsZoomed};
 
 use crate::layout::{rect_hit, Layout};
-use crate::render::gfx::{
-    draw_icon, fill_round, rounded_path,
-    GdipCreatePen1, GdipDeletePath, GdipDeletePen, GdipDrawPath,
-};
+use crate::render::gfx::{draw_icon, fill_round};
 use crate::state::State;
 use crate::theme::scale::*;
 use crate::theme::{
@@ -46,27 +43,29 @@ pub(crate) unsafe fn draw_titlebar(g: *mut c_void, hdc: HDC, s: &State, l: &Layo
     let editing = crate::EDIT_HWND != 0 && GetFocus() == crate::EDIT_HWND as HWND;
     let spress = s.pressed_btn == ids::SEARCH_FIELD || crate::EDIT_PRESSED;
     fill_round(g, sx, sy, sw, sh, sh * 0.5, ga(255, search_bg()));
-    let mut pen: *mut c_void = std::ptr::null_mut();
-    let border = if editing || spress { g_accent() } else { g_line() };
-    if GdipCreatePen1(border, 1.0, 2, &mut pen) == 0 && !pen.is_null() {
-        let p = rounded_path(sx + 0.5, sy + 0.5, sw - 1.0, sh - 1.0, sh * 0.5);
-        GdipDrawPath(g, pen, p);
-        GdipDeletePath(p);
-        GdipDeletePen(pen);
-    }
+    crate::ui::widgets::stroke_round_w(g, sx, sy, sw, sh, sh * 0.5,
+                                      if editing || spress { g_accent() } else { g_line() }, 1.0);
     // 设计稿 `.search:focus-within{box-shadow:0 0 0 3px var(--accent-soft)}`：
-    // 3px 外扩柔光描边（GDI+ 笔宽 3，路径居中在外扩环中央）
+    // 3px 外扩柔光描边（路径外扩 3px 居中）。
     if editing {
-        let mut ring: *mut c_void = std::ptr::null_mut();
-        if GdipCreatePen1(th().accent_soft, 3.0, 2, &mut ring) == 0 && !ring.is_null() {
-            let p = rounded_path(sx - 1.5, sy - 1.5, sw + 3.0, sh + 3.0, (sh + 3.0) * 0.5);
-            GdipDrawPath(g, ring, p);
-            GdipDeletePath(p);
-            GdipDeletePen(ring);
-        }
+        crate::ui::widgets::stroke_round_w(g, sx - 3.0, sy - 3.0, sw + 6.0, sh + 6.0,
+                                          (sh + 6.0) * 0.5, th().accent_soft, 3.0);
     }
     // 设计稿 `.search{padding:0 14;gap:9}`：15px 放大镜中心 = 14 + 7.5。
     draw_icon(g, hdc, Icon::Search, sx + 21.5, cy, 15.0, g_mute());
+    // 有输入时在搜索框右端显示清空按钮（×）
+    if !s.search_input.is_empty() || !s.search_query.is_empty() {
+        let cb = l.search_clear_btn();
+        let hot = s.hover_btn == ids::SEARCH_CLEAR;
+        if hot {
+            fill_round(g, cb.left as f32, cb.top as f32,
+                       (cb.right - cb.left) as f32, (cb.bottom - cb.top) as f32,
+                       13.0, control_fill(true, false));
+        }
+        draw_icon(g, hdc, Icon::Close, (cb.left + cb.right) as f32 * 0.5,
+                  (cb.top + cb.bottom) as f32 * 0.5, 12.0,
+                  if hot { g_text() } else { g_mute() });
+    }
     // 占位由 EDIT 自己画（`search_edit::paint_placeholder`）。canvas 画的会被
     // 子窗口整块盖掉，这里不再重复绘制，否则会拼出两层字。
 
@@ -115,7 +114,7 @@ pub(crate) unsafe fn draw_titlebar(g: *mut c_void, hdc: HDC, s: &State, l: &Layo
     }
 }
 
-pub(crate) fn hit(_s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -> bool {
+pub(crate) fn hit(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -> bool {
     if y >= crate::layout::TOPBAR_H || x < l.main_x {
         return false;
     }
@@ -124,6 +123,11 @@ pub(crate) fn hit(_s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -> bool {
             h.btn = topbar_btn_id(i);
             return true;
         }
+    }
+    if (!s.search_input.is_empty() || !s.search_query.is_empty())
+        && rect_hit(&l.search_clear_btn(), x, y) {
+        h.btn = ids::SEARCH_CLEAR;
+        return true;
     }
     if rect_hit(&l.search_box(), x, y) {
         h.btn = ids::SEARCH_FIELD;

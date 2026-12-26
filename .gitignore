@@ -24,3 +24,6 @@ desktop.ini
 
 # 临时编译日志
 check.log
+
+# 发布打包产物
+/dist

@@ -79,17 +79,19 @@ unsafe fn make_texture(radius: f32, level: Level) -> *mut c_void {
                 | ((cr as u32) << 16) | ((cg as u32) << 8) | (cb as u32);
         }
     }
-    let pixels = Box::leak(buf.into_boxed_slice());
+    let pixels = Box::into_raw(buf.into_boxed_slice());
     let mut bmp: *mut c_void = ptr::null_mut();
     if GdipCreateBitmapFromScan0(
         TEX as i32,
         TEX as i32,
         (TEX * 4) as i32,
         PF_ARGB,
-        pixels.as_mut_ptr() as *mut u8,
+        pixels as *mut u8,
         &mut bmp,
     ) != 0 || bmp.is_null()
     {
+        // 构造失败时 GDI+ 不会接管缓冲区，交还给 Box 释放，避免每次失败泄漏一块像素。
+        drop(Box::from_raw(pixels));
         return ptr::null_mut();
     }
     bmp

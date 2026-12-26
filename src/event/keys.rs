@@ -8,12 +8,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use winapi::shared::windef::HWND;
-use winapi::um::winuser::{GetKeyState, InvalidateRect, SetFocus, VK_CONTROL};
+use winapi::um::winuser::{GetKeyState, SetFocus, VK_CONTROL};
 
 use crate::app::{play_at, step_track, toggle_play};
 use crate::audio::Audio;
 use crate::layout::Layout;
-use crate::render::client_size;
+use crate::render::logical_size;
 use crate::search_edit::edit_set_text;
 use crate::state::{State, View};
 use crate::EDIT_HWND;
@@ -25,9 +25,9 @@ match key {
     0x20 => {
         // 空格：恢复态下第一次按会从上次位置起播
         toggle_play(state, audio);
-        let (cw, chh) = client_size(ch);
+        let (cw, chh) = logical_size(ch);
         let l = Layout::new(cw as f32, chh as f32);
-        unsafe { InvalidateRect(ch, &l.bar_panel(), 0); }
+        unsafe { crate::render::invalidate_logical(ch, &l.bar_panel(), 0); }
     }
     0x01 => {
         // Ctrl+A：全选当前页可见曲目（搜索结果页选中搜索结果）
@@ -36,7 +36,7 @@ match key {
             for t in s.visible_track_seq() { s.sel.insert(t); }
             s.sel_anchor = s.sel.iter().next().copied();
             drop(s);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
         }
     }
     0x1B => {
@@ -44,42 +44,42 @@ match key {
         if s.pl_delete_ask.is_some() {
             s.pl_delete_ask = None;
             drop(s);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
             return;
         }
         if s.close_ask {
             // Esc = 取消，什么都不发生
             s.close_ask = false;
             drop(s);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
             return;
         }
         // 设置子页面：Esc 先退回设置根列表
         if s.view == crate::state::View::Settings && s.settings_page != 0 {
             s.settings_page = 0;
             drop(s);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
             return;
         }
         // 设置首页再按 Esc：关闭设置，回到进入前的视图
         if s.view == crate::state::View::Settings {
             s.nav_back();
             drop(s);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
             return;
         }
         // 扫描中：Esc 先取消扫描（后台在下一个文件处停）
         if s.scan_running() {
             s.cancel_scan();
             drop(s);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
             return;
         }
         if !s.sel.is_empty() {
             // Esc 先退多选，再谈关菜单 / 弹窗 / 退沉浸
             s.sel_clear();
             drop(s);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
             return;
         }
         if s.ctx.is_some() {
@@ -109,7 +109,7 @@ match key {
             s.set_view(View::Library);
         }
         drop(s);
-        unsafe { InvalidateRect(ch, ptr::null(), 0); }
+        unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     }
     0x25 | 0x27 => {
         let target = {
@@ -118,7 +118,7 @@ match key {
         };
         if let Some(t) = target {
             play_at(state, audio, t);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
         }
     }
     0x26 | 0x28 => {
@@ -128,11 +128,11 @@ match key {
             + if key == 0x26 { 0.05 } else { -0.05 })
             .clamp(0.0, 1.0);
         s.cfg.volume = v;
-        s.cfg.save();
+        s.cfg.save_soon();
         s.osd(format!("音量 {}%", (v * 100.0).round() as u32));
         audio.shared.set_volume(v);
         drop(s);
-        unsafe { InvalidateRect(ch, ptr::null(), 0); }
+        unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     }
     0x06
         // Ctrl+F：on_key 返回的是控制字符 0x06，再确认 Ctrl 确实按下

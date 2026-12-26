@@ -33,6 +33,8 @@ fn button_label(btn: u8) -> Option<&'static str> {
         ids::WIN_MAX => Some("最大化 / 还原"),
         ids::WIN_CLOSE => Some("关闭"),
         ids::PLAY_ALL => Some("播放全部"),
+        ids::DETAIL_SHUFFLE => Some("随机播放全部"),
+        ids::DETAIL_ADD_PL => Some("整组加入歌单"),
         ids::PL_BACK => Some("返回歌单"),
         ids::ALBUM_PLAY_ALL | ids::PL_PLAY_ALL => Some("播放全部"),
         ids::PL_ADD => Some("添加歌曲"),
@@ -143,6 +145,16 @@ pub(crate) unsafe fn draw(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
 /// 轻提示 / OSD：居中贴在底栏上方，自动过期由 `State::step_anim` 清理。
 pub(crate) unsafe fn draw_toast(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let Some(txt) = s.toast.as_deref() else { return; };
+    let now = crate::anim::now_ms();
+    let p = crate::anim::progress(s.toast_at, now, 180);
+    let dy = (1.0 - p) * 8.0;
+    let mut st: u32 = 0;
+    let saved = if dy > 0.01 {
+        let ok = crate::render::gfx::GdipSaveGraphics(g, &mut st) == 0;
+        crate::render::gfx::GdipTranslateWorldTransform(g, 0.0, dy, 0);
+        crate::render::gfx::set_offset(0.0, dy);
+        ok
+    } else { false };
     let text_w_px = text_w(hdc, txt, crate::theme::scale::F_SM, crate::theme::scale::W_MED) as f32;
     let w = (text_w_px + 32.0).max(80.0).min((l.w - 40.0).max(80.0));
     let h = 36.0;
@@ -161,4 +173,8 @@ pub(crate) unsafe fn draw_toast(g: *mut c_void, hdc: HDC, s: &State, l: &Layout)
     text_center_y(hdc, &shown, x + (w - tw2) * 0.5, y + h * 0.5,
                   crate::theme::c_text(), crate::theme::scale::F_SM,
                   crate::theme::scale::W_MED);
+    if dy > 0.01 {
+        crate::render::gfx::set_offset(0.0, 0.0);
+        if saved { crate::render::gfx::GdipRestoreGraphics(g, st); }
+    }
 }

@@ -112,7 +112,7 @@ impl Shared {
         (n * 1000).checked_div(k).unwrap_or(0)
     }
 
-    /// 换曲时把时钟与曲目信息清零；解码线程和 `play_at` 都会调。
+    /// 换曲时把时钟与曲目信息清零，由 `play_at` 在发布新任务前调用。
     /// 环不需要在这里清：`gen` 一变，回调会自己丢掉旧样本。
     pub(crate) fn reset_for_track(&self) {
         self.elapsed.store(0, Ordering::Relaxed);
@@ -143,7 +143,13 @@ impl Shared {
 /// 投递给解码线程的任务：`gen` 由 UI 侧在切歌那一刻确定，**不能**让解码线程
 /// 自己读 `shared.gen`。否则快速连点两首时，先到的那首会读到最新的 gen，
 /// 在解码循环里一直判等成立、把整首放完——表现为"按了两次下一首，却先听完中间那首"。
-pub(crate) type DecodeTask = (usize, String);
+/// 投递给解码线程的任务。代次、起始位置随任务一次交付，UI 不再在发送后
+/// 另写 `seek_req`；否则解码线程稍后执行 reset 会把刚写入的续播位置清掉。
+pub(crate) struct DecodeTask {
+    pub(crate) gen: usize,
+    pub(crate) path: String,
+    pub(crate) start_ms: u64,
+}
 
 pub(crate) struct Audio { pub(crate) shared: Arc<Shared>, pub(crate) tx: Sender<DecodeTask> }
 
@@ -168,6 +174,9 @@ struct OutputInner {
     stream: Option<cpal::Stream>,
     /// (采样率, 声道数)：上一次成功建流用的配置，设备枚举失败时作兜底
     format: Option<(u32, u16)>,
+    /// 用户配置的设备与缓冲；自动恢复必须沿用，不能偷偷回到默认设备。
+    device: Option<String>,
+    buffer: u32,
     shared: Arc<Shared>,
 }
 
@@ -186,13 +195,19 @@ impl Output {
     ///
     /// 返回 true 表示新流已经起来；没有可用设备时保持 false，由调用方下次重试。
     pub(crate) fn rebuild(&self) -> bool {
-        self.rebuild_with(None, 0)
+        let (device, buffer) = {
+            let g = self.inner.borrow();
+            (g.device.clone(), g.buffer)
+        };
+        self.rebuild_with(device.as_deref(), buffer)
     }
 
     /// 按指定设备名与缓冲大小重建输出流。`device = None` 用系统默认；
     /// `buffer = 0` 用设备默认缓冲。
     pub(crate) fn rebuild_with(&self, device: Option<&str>, buffer: u32) -> bool {
         let mut g = self.inner.borrow_mut();
+        g.device = device.map(str::to_string);
+        g.buffer = buffer;
         // 先把旧流 drop 掉：同一个设备上并存两条流会被 WASAPI 拒绝
         g.stream = None;
         let host = cpal::default_host();
@@ -211,12 +226,21 @@ impl Output {
             .unwrap_or_else(|| g.format.unwrap_or((44_100, 2)));
         // 新设备可能换了采样率/声道：换算基准必须同步，否则 `elapsed_ms` 会偏。
         // 环容量保持不变——它只决定缓冲长度，不参与正确性。
+        let prev = (g.shared.out_rate.load(Ordering::Relaxed),
+                    g.shared.out_ch.load(Ordering::Relaxed));
         g.shared.out_rate.store(rate, Ordering::Relaxed);
         g.shared.out_ch.store(ch as u32, Ordering::Relaxed);
-        g.format = Some((rate, ch));
         g.stream = output::build_output(&dev, &g.shared, rate, ch, buffer);
         let ok = g.stream.is_some();
-        if ok { g.shared.stream_dead.store(false, Ordering::Relaxed); }
+        if ok {
+            g.format = Some((rate, ch));
+            g.shared.stream_dead.store(false, Ordering::Relaxed);
+        } else {
+            // 失败时不提交新格式，并保持“待恢复”状态，让自动重试继续工作。
+            g.shared.out_rate.store(prev.0, Ordering::Relaxed);
+            g.shared.out_ch.store(prev.1, Ordering::Relaxed);
+            g.shared.stream_dead.store(true, Ordering::Relaxed);
+        }
         ok
     }
 }
@@ -279,6 +303,8 @@ pub(crate) fn start_audio(on_decoder_thread: impl Fn() + Send + 'static, buffer_
             inner: RefCell::new(OutputInner {
                 stream,
                 format: Some((out_rate, out_ch)),
+                device: None,
+                buffer: buffer_size,
                 shared,
             }),
         },

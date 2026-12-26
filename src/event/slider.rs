@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use winapi::shared::windef::HWND;
-use winapi::um::winuser::{InvalidateRect, ReleaseCapture, SetCapture};
+use winapi::um::winuser::{ReleaseCapture, SetCapture};
 
 use crate::app::now_ms;
 use crate::audio::Audio;
@@ -99,7 +99,7 @@ pub(crate) fn on_release(state: &Rc<RefCell<State>>, audio: &Arc<Audio>, ch: HWN
                 let mut s = state.borrow_mut();
                 let v = apply_volume(&mut s, l, x, y);
                 s.drag_slider = None;
-                s.cfg.save();
+                s.cfg.save_soon();
                 unsafe { refresh_tip(ch, &s, l); }
                 v
             };
@@ -159,10 +159,10 @@ fn apply_progress(s: &mut State, kind: SliderKind, l: &Layout, x: f32) {
 unsafe fn invalidate(ch: HWND, l: &Layout, kind: SliderKind) {
     match kind {
         SliderKind::Volume | SliderKind::Progress => {
-            InvalidateRect(ch, &l.bar_panel(), 0);
+            crate::render::invalidate_logical(ch, &l.bar_panel(), 0);
         }
         SliderKind::ImmersiveProgress => {
-            InvalidateRect(ch, ptr::null(), 0);
+            crate::render::invalidate_logical(ch, ptr::null(), 0);
         }
     }
 }

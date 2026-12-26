@@ -33,12 +33,9 @@ impl State {
     }
 
     fn cover_source(&self, album: u64) -> Option<&Track> {
-        if let Some(a) = self.albums.iter().find(|a| a.key == album) {
-            let lens: Vec<u32> = a.tracks.iter()
-                .map(|&ti| self.tracks.get(ti).map(|t| t.cover_len).unwrap_or(0))
-                .collect();
-            let pick = first_cover_index(&lens, Self::COVER_BYTES_MAX)?;
-            return self.tracks.get(a.tracks[pick]);
+        if let Some(ai) = self.albums.iter().position(|a| a.key == album) {
+            let ti = self.cache.stats.album_covers.get(ai).copied().flatten()?;
+            return self.tracks.get(ti);
         }
         // 单曲独立 key：按路径哈希找回源曲目
         self.tracks.iter().find(|t| {
@@ -50,6 +47,13 @@ impl State {
     /// 歌手头像来源：取该歌手任一曲目里第一张可用的内嵌封面（复用封面缓存）。
     /// 全部没有封面时返回 None，界面退回渐变 + 首字母。
     pub(crate) fn artist_cover_key(&self, ai: usize) -> Option<u64> {
+        if let Some(&c) = self.cache.stats.artist_covers.get(ai) {
+            return c;
+        }
+        self.compute_artist_cover_key(ai)
+    }
+
+    fn compute_artist_cover_key(&self, ai: usize) -> Option<u64> {
         let idxs = &self.artist_groups.get(ai)?.1;
         for &ti in idxs {
             let Some(t) = self.tracks.get(ti) else { continue };
@@ -78,51 +82,144 @@ impl State {
     pub(crate) fn album_pass(&self, ai: usize) -> bool {
         let Some(a) = self.albums.get(ai) else { return false };
         match self.grid_filter {
-            1 => a.tracks.iter().any(|&ti| {
-                self.tracks.get(ti).is_some_and(|t| lossless_path(&t.path))
-            }),
-            2 => a.tracks.iter().any(|&ti| {
-                self.tracks.get(ti).is_some_and(|t| t.cover_len > 0)
-            }),
+            1 => !a.tracks.is_empty() && a.tracks.iter()
+                .any(|&ti| self.cache.stats.lossless.get(ti).copied().unwrap_or(false)),
+            2 => self.cache.stats.album_covers.get(ai).is_some_and(Option::is_some),
             _ => true,
         }
     }
 
     pub(crate) fn artist_pass(&self, ai: usize) -> bool {
-        let Some(g) = self.artist_groups.get(ai) else { return false };
+        if self.artist_groups.get(ai).is_none() { return false; }
         match self.grid_filter {
-            1 => g.1.iter().any(|&ti| {
-                self.tracks.get(ti).is_some_and(|t| lossless_path(&t.path))
-            }),
-            2 => g.1.iter().any(|&ti| {
-                self.tracks.get(ti).is_some_and(|t| t.cover_len > 0)
-            }),
+            1 => self.artist_groups[ai].1.iter()
+                .any(|&ti| self.cache.stats.lossless.get(ti).copied().unwrap_or(false)),
+            2 => self.cache.stats.artist_has_cover.get(ai).copied().unwrap_or(false),
             _ => true,
         }
     }
 
-    pub(crate) fn visible_album_order(&self) -> Vec<usize> {
-        self.album_order.iter().copied().filter(|&i| self.album_pass(i)).collect()
+    pub(crate) fn visible_album_order(&self) -> &[usize] {
+        &self.cache.visible_albums
     }
 
-    pub(crate) fn visible_artist_order(&self) -> Vec<usize> {
-        (0..self.artist_groups.len()).filter(|&i| self.artist_pass(i)).collect()
+    pub(crate) fn visible_artist_order(&self) -> &[usize] {
+        &self.cache.visible_artists
+    }
+
+    /// 播放记录变化只更新排行/最近，不重算歌手封面与专辑索引。
+    pub(crate) fn refresh_play_stats(&mut self) {
+        let mut titles: HashMap<&str, &str> = HashMap::new();
+        for i in 0..self.tracks.len() {
+            if self.is_alive(i) {
+                let t = &self.tracks[i];
+                titles.insert(t.path.as_str(), t.title.as_str());
+            }
+        }
+        let mut plays: Vec<(&str, u32)> = self.cfg.plays.iter()
+            .filter_map(|p| titles.get(p.path.as_str()).map(|title| (*title, p.count)))
+            .collect();
+        let played = plays.len();
+        let total_plays = plays.iter().map(|p| p.1).sum();
+        plays.sort_by_key(|p| std::cmp::Reverse(p.1));
+        let top = plays.into_iter().take(5).map(|(t, c)| (t.to_string(), c)).collect();
+        let recent = self.cfg.recent.iter().take(5)
+            .map(|p| titles.get(p.as_str()).map(|t| (*t).to_string()).unwrap_or_default())
+            .filter(|t| !t.is_empty()).collect();
+        self.cache.stats.played = played;
+        self.cache.stats.total_plays = total_plays;
+        self.cache.stats.top = top;
+        self.cache.stats.recent = recent;
+    }
+
+    /// 曲库/播放计数变化的唯一统计重建入口。
+    pub(crate) fn rebuild_library_stats(&mut self) {
+        let mut titles: HashMap<&str, &str> = HashMap::new();
+        let mut folder_bytes: HashMap<String, u64> = HashMap::new();
+        let mut total_secs = 0u32;
+        for i in 0..self.tracks.len() {
+            if !self.is_alive(i) { continue; }
+            let t = &self.tracks[i];
+            total_secs = total_secs.saturating_add(t.duration);
+            titles.insert(t.path.as_str(), t.title.as_str());
+            if let Some(dir) = std::path::Path::new(&t.path).parent() {
+                *folder_bytes.entry(dir.to_string_lossy().to_string()).or_insert(0) += t.size;
+            }
+        }
+        let mut plays: Vec<(&str, &str, u32)> = self.cfg.plays.iter()
+            .filter_map(|p| titles.get(p.path.as_str()).map(|title| (p.path.as_str(), *title, p.count)))
+            .collect();
+        let played = plays.len();
+        let total_plays = plays.iter().map(|p| p.2).sum();
+        plays.sort_by_key(|p| std::cmp::Reverse(p.2));
+        let top = plays.into_iter().take(5).map(|(_, title, count)| (title.to_string(), count)).collect();
+        let recent = self.cfg.recent.iter().take(5)
+            .map(|p| titles.get(p.as_str()).map(|t| (*t).to_string()).unwrap_or_default())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let mut artist_secs = Vec::with_capacity(self.artist_groups.len());
+        let mut artist_covers = Vec::with_capacity(self.artist_groups.len());
+        let mut artist_has_cover = Vec::with_capacity(self.artist_groups.len());
+        for (ai, (_, idxs)) in self.artist_groups.iter().enumerate() {
+            artist_secs.push(idxs.iter().filter_map(|&ti| self.tracks.get(ti))
+                .map(|t| t.duration).sum());
+            artist_covers.push(self.compute_artist_cover_key(ai));
+            artist_has_cover.push(idxs.iter().filter_map(|&ti| self.tracks.get(ti))
+                .any(|t| t.cover_len > 0));
+        }
+        let lossless: Vec<bool> = (0..self.tracks.len())
+            .map(|i| self.is_alive(i) && lossless_path(&self.tracks[i].path)).collect();
+        let album_covers: Vec<Option<usize>> = self.albums.iter().map(|a| {
+            a.tracks.iter().copied().find(|&ti| self.tracks.get(ti)
+                .is_some_and(|t| t.cover_len > 0 && t.cover_len <= Self::COVER_BYTES_MAX))
+        }).collect();
+        let queue_rest_secs = self.queue.iter().skip(1)
+            .filter_map(|&ti| self.tracks.get(ti)).map(|t| t.duration).sum();
+        self.cache.stats = LibraryStats {
+            total_secs, played, total_plays, top, recent, folder_bytes,
+            artist_secs, artist_covers, artist_has_cover, lossless, album_covers,
+            queue_rest_secs,
+        };
+    }
+
+    /// 网格筛选的唯一重建入口。调用方必须在专辑顺序、歌手分组或筛选条件
+    /// 发生变化后调用；绘制、命中和封面需求只读结果，不再自行过滤。
+    pub(crate) fn rebuild_grid_filter(&mut self) {
+        let albums: Vec<usize> = self.album_order.iter().copied()
+            .filter(|&ai| self.album_pass(ai)).collect();
+        let artists: Vec<usize> = (0..self.artist_groups.len())
+            .filter(|&ai| self.artist_pass(ai)).collect();
+        self.cache.visible_albums = albums;
+        self.cache.visible_artists = artists;
     }
 
     /// 收解码结果、按 want 释放、按缺口派活——封面内存唯一的创建/释放入口。
     pub(crate) fn sync_covers(&mut self, rx: &Receiver<CoverDone>, tx: &Sender<CoverJob>) {
-        while let Ok(done) = rx.try_recv() {
-            if done.gen != self.cache.cover_gen { continue; }
-            self.cache.pending.remove(&(done.album, done.px));
-            if done.pix.is_empty() {
-                // 记一笔，坏文件不要每帧重试
-                self.cache.failed.insert((done.album, done.px));
-                continue;
-            }
-            if !self.cache.want.contains(&done.album) { continue; }
-            if let Some(c) = unsafe { Cover::new(done.pix, self.cache.seq, done.px) } {
-                self.cache.seq += 1;
-                self.cache.covers.insert(done.album, c);
+        loop {
+            match rx.try_recv() {
+                Ok(done) => {
+                    if done.gen != self.cache.cover_gen { continue; }
+                    self.cache.pending.remove(&(done.album, done.px));
+                    if done.pix.is_empty() {
+                        // 记一笔，坏文件不要每帧重试
+                        self.cache.failed.insert((done.album, done.px));
+                        continue;
+                    }
+                    if !self.cache.want.contains(&done.album) { continue; }
+                    if let Some(c) = unsafe { Cover::new(done.pix, self.cache.seq, done.px) } {
+                        self.cache.seq += 1;
+                        // 同 key 的新图替换旧图时必须先释放原生位图，否则旧图泄漏。
+                        if let Some(mut old) = self.cache.covers.insert(done.album, c) {
+                            unsafe { old.dispose(); }
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    // 工作线程已经退出：放弃在途项，避免 ticker 永远等待。
+                    self.cache.pending.clear();
+                    break;
+                }
             }
         }
 
@@ -145,12 +242,14 @@ impl State {
                 || self.cache.failed.contains(&(ai, crate::render::gfx::COVER_PX)) { continue; }
             let Some((path, offset, len)) = self.cover_source(ai)
                 .map(|t| (t.path.clone(), t.cover_offset, t.cover_len)) else { continue; };
-            self.cache.pending.insert((ai, crate::render::gfx::COVER_PX));
-            hero_busy += 1;
-            let _ = tx.send(CoverJob {
+            let job = CoverJob {
                 album: ai, path, offset, len, gen: self.cache.cover_gen,
                 px: crate::render::gfx::COVER_PX,
-            });
+            };
+            if tx.send(job).is_ok() {
+                self.cache.pending.insert((ai, crate::render::gfx::COVER_PX));
+                hero_busy += 1;
+            }
         }
     }
 

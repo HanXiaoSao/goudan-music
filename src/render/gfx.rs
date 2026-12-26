@@ -36,6 +36,8 @@ extern "system" {
     pub(crate) fn GdipSetSmoothingMode(g: *mut c_void, mode: i32) -> i32;
     pub(crate) fn GdipSetPixelOffsetMode(g: *mut c_void, mode: i32) -> i32;
     pub(crate) fn GdipCreateSolidFill(color: u32, brush: *mut *mut c_void) -> i32;
+    pub(crate) fn GdipFillRectangle(g: *mut c_void, brush: *mut c_void,
+                                    x: f32, y: f32, w: f32, h: f32) -> i32;
 pub(crate) fn GdipDeleteBrush(brush: *mut c_void) -> i32;
     pub(crate) fn GdipCreatePen1(color: u32, width: f32, unit: i32, pen: *mut *mut c_void) -> i32;
     pub(crate) fn GdipSetPenLineJoin(pen: *mut c_void, join: i32) -> i32;
@@ -68,6 +70,7 @@ pub(crate) fn GdipDeleteBrush(brush: *mut c_void) -> i32;
     /// 只影响 GDI+ 图元，不影响 GDI 文字；用完必须 `GdipResetWorldTransform`。
     pub(crate) fn GdipRotateWorldTransform(g: *mut c_void, angle: f32, order: i32) -> i32;
     pub(crate) fn GdipTranslateWorldTransform(g: *mut c_void, dx: f32, dy: f32, order: i32) -> i32;
+    pub(crate) fn GdipScaleWorldTransform(g: *mut c_void, sx: f32, sy: f32, order: i32) -> i32;
     pub(crate) fn GdipResetWorldTransform(g: *mut c_void) -> i32;
     pub(crate) fn GdipCreateBitmapFromScan0(w: i32, h: i32, stride: i32, format: i32,
                                  scan0: *mut u8, bitmap: *mut *mut c_void) -> i32;
@@ -103,14 +106,27 @@ pub(crate) unsafe fn fill_round_grad(
     }
     let p1 = PointF { x, y };
     let p2 = PointF { x: x + w, y: y + h };
+    fill_round_linear(g, x, y, w, h, r, p1, p2, from, to);
+}
+
+/// `fill_round_grad` / `fill_round_grad_v` 的共同实现：只差渐变端点。
+#[allow(clippy::too_many_arguments)]
+unsafe fn fill_round_linear(
+    g: *mut c_void, x: f32, y: f32, w: f32, h: f32, r: f32,
+    p1: PointF, p2: PointF, from: u32, to: u32,
+) {
     let mut brush: *mut c_void = ptr::null_mut();
     if GdipCreateLineBrush(&p1, &p2, from, to, 0, &mut brush) != 0 || brush.is_null() {
         return;
     }
     GdipSetLineWrapMode(brush, 0);
-    let path = rounded_path(x, y, w, h, r);
-    GdipFillPath(g, brush, path);
-    GdipDeletePath(path);
+    if r <= 0.01 {
+        GdipFillRectangle(g, brush, x, y, w, h);
+    } else {
+        let path = rounded_path(x, y, w, h, r);
+        GdipFillPath(g, brush, path);
+        GdipDeletePath(path);
+    }
     GdipDeleteBrush(brush);
 }
 
@@ -140,9 +156,19 @@ pub(crate) unsafe fn rounded_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> *mu
 thread_local! {
     /// 当前帧的 GDI+ Graphics（由 paint 入口绑定），供"画文字前先 flush"使用。
     static CUR_G: Cell<*mut c_void> = const { Cell::new(ptr::null_mut()) };
+    /// 页面 / 弹层滑入时的全局逻辑坐标偏移（GDI 出口需要手动加，GDI+ 由世界变换处理）。
+    static OFF_X: Cell<f32> = const { Cell::new(0.0) };
+    static OFF_Y: Cell<f32> = const { Cell::new(0.0) };
 }
 
 pub(crate) fn bind_g(g: *mut c_void) { CUR_G.with(|c| c.set(g)); }
+pub(crate) fn set_offset(x: f32, y: f32) {
+    OFF_X.with(|c| c.set(x));
+    OFF_Y.with(|c| c.set(y));
+}
+fn offset() -> (f32, f32) {
+    (OFF_X.with(|c| c.get()), OFF_Y.with(|c| c.get()))
+}
 
 /// 淡入蒙版（§2.3.3 统一动效）。
 ///
@@ -153,8 +179,8 @@ pub(crate) unsafe fn fade_overlay(g: *mut c_void, x: f32, y: f32, w: f32, h: f32
     if p >= 1.0 || w <= 0.0 || h <= 0.0 {
         return;
     }
-    // 峰值只到 70（约 27% 不透明）：太高会变成"闪一下"，太低又没过渡感
-    let a = ((1.0 - p) * 70.0) as u8;
+    // 峰值只到 56（约 22% 不透明）：配合上滑更轻，不闪
+    let a = ((1.0 - p) * 56.0) as u8;
     if a == 0 {
         return;
     }
@@ -168,6 +194,8 @@ thread_local! {
     static GP_BRUSH: RefCell<HashMap<u32, *mut c_void>> = RefCell::new(HashMap::new());
     /// GDI 实心画刷同理：页面底色、表头带每帧各一次。
     static GDI_BRUSH: RefCell<HashMap<u32, usize>> = RefCell::new(HashMap::new());
+    /// (ARGB, 线宽 bits) → Pen；描边每帧几十次，按颜色/线宽复用并有上限。
+    static GP_PEN: RefCell<HashMap<(u32, u32), *mut c_void>> = RefCell::new(HashMap::new());
 
     }
 
@@ -176,6 +204,11 @@ pub(crate) unsafe fn solid_fill(color: u32) -> *mut c_void {
     GP_BRUSH.with(|c| {
         let mut m = c.borrow_mut();
         if let Some(&b) = m.get(&color) { return b; }
+        if m.len() >= 256 {
+            for (_, old) in m.drain() {
+                if !old.is_null() { GdipDeleteBrush(old); }
+            }
+        }
         let mut b: *mut c_void = ptr::null_mut();
         if GdipCreateSolidFill(color, &mut b) != 0 || b.is_null() { b = ptr::null_mut(); }
         m.insert(color, b);
@@ -183,10 +216,30 @@ pub(crate) unsafe fn solid_fill(color: u32) -> *mut c_void {
     })
 }
 
+pub(crate) unsafe fn cached_pen(color: u32, width: f32) -> *mut c_void {
+    GP_PEN.with(|c| {
+        let mut m = c.borrow_mut();
+        let key = (color, width.to_bits());
+        if let Some(&p) = m.get(&key) { return p; }
+        if m.len() >= 64 {
+            for (_, old) in m.drain() { GdipDeletePen(old); }
+        }
+        let mut p: *mut c_void = ptr::null_mut();
+        if GdipCreatePen1(color, width, 2, &mut p) != 0 { p = ptr::null_mut(); }
+        m.insert(key, p);
+        p
+    })
+}
+
 /// 取一支缓存的 GDI 画刷（**不要 Delete**）。`FillRect` 用完即还，不持有。
 pub(crate) unsafe fn gdi_brush(color: u32) -> usize {
     GDI_BRUSH.with(|c| {
         let mut m = c.borrow_mut();
+        if m.len() >= 128 {
+            for (_, old) in m.drain() {
+                if old != 0 { winapi::um::wingdi::DeleteObject(old as *mut c_void); }
+            }
+        }
         *m.entry(color).or_insert_with(|| CreateSolidBrush(color) as usize)
     })
 }
@@ -210,20 +263,16 @@ pub(crate) unsafe fn fill_round_grad_v(
     if w <= 0.0 || h <= 0.0 { return; }
     let p1 = PointF { x, y };
     let p2 = PointF { x, y: y + h };
-    let mut brush: *mut c_void = ptr::null_mut();
-    if GdipCreateLineBrush(&p1, &p2, top, bottom, 0, &mut brush) != 0 || brush.is_null() {
-        return;
-    }
-    GdipSetLineWrapMode(brush, 0);
-    let path = rounded_path(x, y, w, h, r);
-    GdipFillPath(g, brush, path);
-    GdipDeletePath(path);
-    GdipDeleteBrush(brush);
+    fill_round_linear(g, x, y, w, h, r, p1, p2, top, bottom);
 }
 
 pub(crate) unsafe fn fill_round(g: *mut c_void, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
     let b = solid_fill(color);
     if b.is_null() { return; }
+    if r <= 0.01 {
+        GdipFillRectangle(g, b, x, y, w, h);
+        return;
+    }
     let p = rounded_path(x, y, w, h, r);
     GdipFillPath(g, b, p);
     GdipDeletePath(p);
@@ -305,7 +354,9 @@ fn argb_to_colorref(color: u32) -> u32 {
 /// 用图标字体画一个码位。`color` 是 GDI+ ARGB，alpha 会被忽略。
 unsafe fn draw_icon_font(hdc: HDC, ch: u16, cx: f32, cy: f32, size: f32, color: u32) -> bool {
     if icon_face().is_none() { return false; }
-    let px = size.round().max(8.0) as i32;
+    let sc = crate::platform::ui_scale();
+    let (ox, oy) = offset();
+    let px = (size * sc).round().max(8.0) as i32;
     let font = icon_font(px);
     if font == 0 || !glyph_available(hdc, font, ch) { return false; }
     flush_gp();
@@ -315,8 +366,8 @@ unsafe fn draw_icon_font(hdc: HDC, ch: u16, cx: f32, cy: f32, size: f32, color: 
     let wide = [ch];
     let mut sz: SIZE = std::mem::zeroed();
     GetTextExtentPoint32W(hdc, wide.as_ptr(), 1, &mut sz);
-    TextOutW(hdc, (cx - sz.cx as f32 * 0.5).round() as i32,
-             (cy - sz.cy as f32 * 0.5).round() as i32, wide.as_ptr(), 1);
+    TextOutW(hdc, ((cx + ox) * sc - sz.cx as f32 * 0.5).round() as i32,
+             ((cy + oy) * sc - sz.cy as f32 * 0.5).round() as i32, wide.as_ptr(), 1);
     SelectObject(hdc, old);
     true
 }
@@ -342,10 +393,81 @@ pub(crate) unsafe fn font_for(size: i32, weight: i32) -> usize {
         let mut m = m.borrow_mut();
         *m.entry((size, weight)).or_insert_with(|| {
             // 默认 UI 字体：微软雅黑（Microsoft YaHei），CLEARTYPE_QUALITY (5) 在小字号下更锐。
+            // 字号按 DPI 缩放：逻辑字号 * UI_SCALE 后创建真实像素字体，高分屏不发糊。
             let face: Vec<u16> = "Microsoft YaHei\0".encode_utf16().collect();
-            CreateFontW(-size, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr()) as usize
+            let px = ((size as f32) * crate::platform::ui_scale()).round().max(1.0) as i32;
+            CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr()) as usize
         })
     })
+}
+
+thread_local! {
+    /// 数字等宽字体（时间码 / 时长）：避免比例数字在播放时横向跳动。
+    static NUM_FONTS: RefCell<HashMap<(i32, i32), usize>> = RefCell::new(HashMap::new());
+}
+
+unsafe fn num_font(size: i32, weight: i32) -> usize {
+    NUM_FONTS.with(|m| {
+        let mut m = m.borrow_mut();
+        *m.entry((size, weight)).or_insert_with(|| {
+            let face: Vec<u16> = "Consolas\0".encode_utf16().collect();
+            let px = ((size as f32) * crate::platform::ui_scale()).round().max(1.0) as i32;
+            CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr()) as usize
+        })
+    })
+}
+
+unsafe fn num_draw(hdc: HDC, text: &str, x_left: f32, cy: f32, color: u32, size: i32, weight: i32) {
+    if text.is_empty() { return; }
+    let font = num_font(size, weight);
+    if font == 0 { return; }
+    flush_gp();
+    let old = SelectObject(hdc, font as *mut c_void);
+    SetTextColor(hdc, color);
+    SetBkMode(hdc, 1);
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let sc = crate::platform::ui_scale();
+    let (ox, oy) = offset();
+    let pad = size as f32 * 1.5;
+    let mut r = RECT {
+        left: ((x_left + ox) * sc).round() as i32,
+        top: (((cy + oy) - pad) * sc).round() as i32,
+        right: ((x_left + ox + 2000.0) * sc) as i32,
+        bottom: (((cy + oy) + pad) * sc).round() as i32,
+    };
+    DrawTextW(hdc, wide.as_ptr(), wide.len() as i32, &mut r,
+              DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(hdc, old);
+}
+
+/// 等宽数字右对齐（时长列、右侧时间码）。
+pub(crate) unsafe fn label_num_right(hdc: HDC, text: &str, x_right: f32, cy: f32,
+                                     color: u32, size: i32, weight: i32) {
+    if text.is_empty() { return; }
+    let font = num_font(size, weight);
+    if font == 0 { return; }
+    let old = SelectObject(hdc, font as *mut c_void);
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let mut sz: SIZE = std::mem::zeroed();
+    GetTextExtentPoint32W(hdc, wide.as_ptr(), wide.len() as i32, &mut sz);
+    SelectObject(hdc, old);
+    let w = sz.cx as f32 / crate::platform::ui_scale();
+    num_draw(hdc, text, x_right - w, cy, color, size, weight);
+}
+
+/// 等宽数字居中（进度条两侧时间码）。
+pub(crate) unsafe fn label_num_center(hdc: HDC, text: &str, cx: f32, cy: f32,
+                                      color: u32, size: i32, weight: i32) {
+    if text.is_empty() { return; }
+    let font = num_font(size, weight);
+    if font == 0 { return; }
+    let old = SelectObject(hdc, font as *mut c_void);
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let mut sz: SIZE = std::mem::zeroed();
+    GetTextExtentPoint32W(hdc, wide.as_ptr(), wide.len() as i32, &mut sz);
+    SelectObject(hdc, old);
+    let w = sz.cx as f32 / crate::platform::ui_scale();
+    num_draw(hdc, text, cx - w * 0.5, cy, color, size, weight);
 }
 
 pub(crate) unsafe fn text(hdc: HDC, s: &str, x: i32, y: i32, color: u32, size: i32, weight: i32) {
@@ -359,8 +481,13 @@ pub(crate) unsafe fn text(hdc: HDC, s: &str, x: i32, y: i32, color: u32, size: i
     let old = SelectObject(hdc, font as *mut c_void);
     SetTextColor(hdc, color);
     SetBkMode(hdc, 1);
-    let wide: Vec<u16> = s.encode_utf16().collect();
-    TextOutW(hdc, x, y, wide.as_ptr(), wide.len() as i32);
+    let sc = crate::platform::ui_scale();
+    let (ox, oy) = offset();
+    with_wide(s, |wide| {
+        TextOutW(hdc, ((x as f32 + ox) * sc).round() as i32,
+                 ((y as f32 + oy) * sc).round() as i32,
+                 wide.as_ptr(), wide.len() as i32);
+    });
     SelectObject(hdc, old);
 }
 
@@ -370,11 +497,13 @@ pub(crate) unsafe fn text_w(hdc: HDC, s: &str, size: i32, weight: i32) -> i32 {
     let font = font_for(size, weight);
     if font == 0 { return 0; }
     let old = SelectObject(hdc, font as *mut c_void);
-    let wide: Vec<u16> = s.encode_utf16().collect();
     let mut sz: SIZE = std::mem::zeroed();
-    GetTextExtentPoint32W(hdc, wide.as_ptr(), wide.len() as i32, &mut sz);
+    with_wide(s, |wide| {
+        GetTextExtentPoint32W(hdc, wide.as_ptr(), wide.len() as i32, &mut sz);
+    });
     SelectObject(hdc, old);
-    sz.cx
+    // 布局/命中全部用逻辑像素：把物理字宽换算回逻辑宽度
+    (sz.cx as f32 / crate::platform::ui_scale()).round() as i32
 }
 
 /// 不需要调用方持有 HDC 的文字宽度测量。
@@ -383,7 +512,13 @@ pub(crate) unsafe fn text_w(hdc: HDC, s: &str, size: i32, weight: i32) -> i32 {
 /// + 内边距"——如果命中用估算、绘制用实测，两者会错开几像素，点按钮边角就点空。
 ///
 /// 这里借用一次屏幕 DC 走同一个 `text_w`（含 `MEASURE` 缓存），两头都拿到同一个数。
+fn measure_cached(s: &str, size: i32, weight: i32) -> Option<i32> {
+    MEASURE.with(|c| c.borrow().get(&(fnv(s), size, weight)).copied())
+}
+
 pub(crate) fn measure_w(s: &str, size: i32, weight: i32) -> f32 {
+    // 命中缓存时不应再 GetDC/ReleaseDC：按钮命中每次移动都会问几次常量宽度。
+    if let Some(w) = measure_cached(s, size, weight) { return w as f32; }
     unsafe {
         let hdc = GetDC(ptr::null_mut());
         if hdc.is_null() { return 0.0; }
@@ -410,17 +545,20 @@ pub(crate) unsafe fn text_center_y(hdc: HDC, s: &str, x: f32, cy: f32,
     let old = SelectObject(hdc, font as *mut c_void);
     SetTextColor(hdc, color);
     SetBkMode(hdc, 1);
-    let wide: Vec<u16> = s.encode_utf16().collect();
     // 矩形高度取 3×字号：一定大于 tmHeight，DT_VCENTER 才有富余把它居中
+    let sc = crate::platform::ui_scale();
+    let (ox, oy) = offset();
     let pad = size as f32 * 1.5;
     let mut r = RECT {
-        left: x.round() as i32,
-        top: (cy - pad).round() as i32,
-        right: (x + 2000.0) as i32,
-        bottom: (cy + pad).round() as i32,
+        left: ((x + ox) * sc).round() as i32,
+        top: (((cy + oy) - pad) * sc).round() as i32,
+        right: ((x + ox + 2000.0) * sc) as i32,
+        bottom: (((cy + oy) + pad) * sc).round() as i32,
     };
-    DrawTextW(hdc, wide.as_ptr(), wide.len() as i32, &mut r,
-              DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    with_wide(s, |wide| {
+        DrawTextW(hdc, wide.as_ptr(), wide.len() as i32, &mut r,
+                  DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    });
     SelectObject(hdc, old);
 }
 
@@ -438,6 +576,21 @@ thread_local! {
     static MEASURE: RefCell<HashMap<(u64, i32, i32), i32>> = RefCell::new(HashMap::new());
     /// 省略结果缓存：同一行同一宽度每帧都要重跑一遍二分，直接记住截断后的串。
     static ELLIPSIS: RefCell<HashMap<(u64, i32, i32, i32), String>> = RefCell::new(HashMap::new());
+}
+
+/// 短文本用栈上 UTF-16，避免每行每个标签都向堆申请一次；超长文本才回退 Vec。
+unsafe fn with_wide<R>(s: &str, f: impl FnOnce(&[u16]) -> R) -> R {
+    let mut buf = [0u16; 128];
+    let mut n = 0usize;
+    for u in s.encode_utf16() {
+        if n >= buf.len() {
+            let v: Vec<u16> = s.encode_utf16().collect();
+            return f(&v);
+        }
+        buf[n] = u;
+        n += 1;
+    }
+    f(&buf[..n])
 }
 
 /// FNV-1a：给"文本 → 宽度"缓存做键，避免为了查表而 `to_string()`。
@@ -472,7 +625,13 @@ pub(crate) unsafe fn text_w_cached(hdc: HDC, s: &str, size: i32, weight: i32) ->
 pub(crate) unsafe fn label(hdc: HDC, text: &str, x: f32, cy: f32,
                            max_w: f32, color: u32, size: i32, weight: i32) {
     if text.is_empty() { return; }
-    let s = ellipsize(hdc, text, size, weight, max_w.max(8.0) as i32);
+    let max = max_w.max(8.0) as i32;
+    // 绝大多数标签本来就放得下：不构造截断字符串，直接绘制原文。
+    if text_w_cached(hdc, text, size, weight) <= max {
+        text_center_y(hdc, text, x, cy, color, size, weight);
+        return;
+    }
+    let s = ellipsize(hdc, text, size, weight, max);
     text_center_y(hdc, &s, x, cy, color, size, weight);
 }
 
@@ -481,8 +640,108 @@ pub(crate) unsafe fn label(hdc: HDC, text: &str, x: f32, cy: f32,
 pub(crate) unsafe fn label_right(hdc: HDC, text: &str, x_right: f32, cy: f32,
                                  max_w: f32, color: u32, size: i32, weight: i32) {
     if text.is_empty() { return; }
-    let s = ellipsize(hdc, text, size, weight, max_w.max(8.0) as i32);
+    let max = max_w.max(8.0) as i32;
+    if text_w_cached(hdc, text, size, weight) <= max {
+        text_right_center_y(hdc, text, x_right, cy, color, size, weight);
+        return;
+    }
+    let s = ellipsize(hdc, text, size, weight, max);
     text_right_center_y(hdc, &s, x_right, cy, color, size, weight);
+}
+
+/// 带关键词高亮的左对齐标签：匹配到的片段用 `mark_color`，其余沿用 `color`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn label_mark(
+    hdc: HDC, text: &str, x: f32, cy: f32, max_w: f32,
+    color: u32, mark_color: u32, size: i32, weight: i32, terms: &[String],
+) {
+    if text.is_empty() { return; }
+    let max = max_w.max(8.0) as i32;
+    if text_w_cached(hdc, text, size, weight) <= max {
+        label_mark_inner(hdc, text, x, cy, color, mark_color, size, weight, terms);
+        return;
+    }
+    let shown = ellipsize(hdc, text, size, weight, max);
+    label_mark_inner(hdc, &shown, x, cy, color, mark_color, size, weight, terms);
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn label_mark_inner(
+    hdc: HDC, shown: &str, x: f32, cy: f32,
+    color: u32, mark_color: u32, size: i32, weight: i32, terms: &[String],
+) {
+    let folded;
+    let hay = if shown.chars().any(|c| c.is_uppercase() && !c.is_ascii()) {
+        folded = shown.to_lowercase();
+        // 非 ASCII 大小写折叠后字节长度可能变化，退回普通文字避免错位。
+        if folded.len() != shown.len() || terms.is_empty() {
+            text_center_y(hdc, shown, x, cy, color, size, weight);
+            return;
+        }
+        folded.as_str()
+    } else {
+        if terms.is_empty() {
+            text_center_y(hdc, shown, x, cy, color, size, weight);
+            return;
+        }
+        shown
+    };
+    let mut stack = [false; 256];
+    let mut heap: Vec<bool> = Vec::new();
+    let marks: &mut [bool] = if shown.len() <= stack.len() {
+        &mut stack[..shown.len()]
+    } else {
+        heap.resize(shown.len(), false);
+        &mut heap[..]
+    };
+    for term in terms {
+        let t = term.trim();
+        if t.is_empty() { continue; }
+        let mut from = 0usize;
+        while from < hay.len() {
+            let Some(pos) = find_ascii_ci(hay, t, from) else { break };
+            let start = from + pos;
+            let end = start + t.len();
+            if end <= marks.len() {
+                for m in marks.iter_mut().skip(start).take(end - start) { *m = true; }
+            }
+            from = end.max(start + 1);
+        }
+    }
+    let mut cur = 0usize;
+    let mut cx = x;
+    while cur < shown.len() {
+        if !shown.is_char_boundary(cur) { break; }
+        let marked = marks[cur];
+        let mut end = cur;
+        for (i, ch) in shown[cur..].char_indices() {
+            let idx = cur + i;
+            if marks[idx] != marked { end = idx; break; }
+            end = idx + ch.len_utf8();
+        }
+        if end <= cur { break; }
+        let seg = &shown[cur..end];
+        let col = if marked { mark_color } else { color };
+        text_center_y(hdc, seg, cx, cy, col, size, weight);
+        cx += text_w(hdc, seg, size, weight) as f32;
+        cur = end;
+    }
+}
+
+/// 不分配新串的大小写不敏感查找：ASCII 字母折叠，其余 UTF-8 字节精确匹配。
+fn find_ascii_ci(hay: &str, needle: &str, from: usize) -> Option<usize> {
+    let h = hay.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || from >= h.len() || n.len() > h.len() - from { return None; }
+    let last = h.len() - n.len();
+    for start in from..=last {
+        if !hay.is_char_boundary(start) { continue; }
+        if h[start..start + n.len()].iter().zip(n)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b)) {
+            return Some(start - from);
+        }
+    }
+    None
 }
 
 /// 顶部对齐版（`text` 的语义是"文字顶边 y"，用于多行块、卡片标题、列表副标题）。
@@ -490,16 +749,23 @@ pub(crate) unsafe fn label_right(hdc: HDC, text: &str, x_right: f32, cy: f32,
 pub(crate) unsafe fn label_top(hdc: HDC, txt: &str, x: f32, y_top: f32,
                                max_w: f32, color: u32, size: i32, weight: i32) {
     if txt.is_empty() { return; }
-    let s = ellipsize(hdc, txt, size, weight, max_w.max(8.0) as i32);
+    let max = max_w.max(8.0) as i32;
+    if text_w_cached(hdc, txt, size, weight) <= max {
+        text(hdc, txt, x as i32, y_top as i32, color, size, weight);
+        return;
+    }
+    let s = ellipsize(hdc, txt, size, weight, max);
     text(hdc, &s, x as i32, y_top as i32, color, size, weight);
 }
 
 pub(crate) unsafe fn ellipsize(hdc: HDC, s: &str, size: i32, weight: i32, max_w: i32) -> String {
     let key = (fnv(s), max_w, size, weight);
     if let Some(v) = ELLIPSIS.with(|c| c.borrow().get(&key).cloned()) { return v; }
-    let out = if text_w_cached(hdc, s, size, weight) <= max_w {
-        s.to_string()
-    } else {
+    // 放得下的文本不进省略缓存，调用方应直接画原文，避免复制整串。
+    if text_w_cached(hdc, s, size, weight) <= max_w {
+        return s.to_string();
+    }
+    let out = {
         let chars: Vec<char> = s.chars().collect();
         let (mut lo, mut hi) = (0usize, chars.len());
         while lo < hi {
@@ -579,8 +845,8 @@ pub(crate) unsafe fn mask_cover_ring(g: *mut c_void, x: f32, y: f32, size: f32,
     if size <= 2.0 { return; }
     GdipSetSmoothingMode(g, 4);
     GdipSetPixelOffsetMode(g, 4);
-    let mut pen: *mut c_void = ptr::null_mut();
-    if GdipCreatePen1(color, 2.0, 2, &mut pen) == 0 && !pen.is_null() {
+    let pen = cached_pen(color, 2.0);
+    if !pen.is_null() {
         // 圆角连接：直角/弧段衔接处不会因 miter 拉出小尖点
         GdipSetPenLineJoin(pen, 2);
         let p = rounded_path(x, y, size, size, radius);
@@ -588,7 +854,6 @@ pub(crate) unsafe fn mask_cover_ring(g: *mut c_void, x: f32, y: f32, size: f32,
             GdipDrawPath(g, pen, p);
             GdipDeletePath(p);
         }
-        GdipDeletePen(pen);
     }
     GdipSetPixelOffsetMode(g, 2);
 }
@@ -642,6 +907,18 @@ pub(crate) unsafe fn draw_cover_rotated(
 
 /// Solid fill straight through GDI: no brush lifetime to manage.
 pub(crate) unsafe fn fill_rect_gdi(dc: HDC, x: i32, y: i32, w: i32, h: i32, color: u32) {
+    let sc = crate::platform::ui_scale();
+    let (ox, oy) = offset();
+    fill_rect_gdi_raw(dc,
+        ((x as f32 + ox) * sc).round() as i32,
+        ((y as f32 + oy) * sc).round() as i32,
+        (w as f32 * sc).round() as i32,
+        (h as f32 * sc).round() as i32,
+        color);
+}
+
+/// 不经过 DPI 换算的 GDI 填充：只给自建的小离屏表面（沉浸页模糊底）用。
+pub(crate) unsafe fn fill_rect_gdi_raw(dc: HDC, x: i32, y: i32, w: i32, h: i32, color: u32) {
     let brush = gdi_brush(color);
     if brush == 0 { return; }
     let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
@@ -652,7 +929,13 @@ pub(crate) unsafe fn fill_rect_gdi(dc: HDC, x: i32, y: i32, w: i32, h: i32, colo
 /// 必须另设一个 DC 区域。返回值交给 `clip_pop` 恢复（`RestoreDC` 连裁剪带回来）。
 pub(crate) unsafe fn clip_push(dc: HDC, x: i32, y: i32, w: i32, h: i32) -> i32 {
     let saved = SaveDC(dc);
-    IntersectClipRect(dc, x, y, x + w, y + h);
+    let sc = crate::platform::ui_scale();
+    let (ox, oy) = offset();
+    IntersectClipRect(dc,
+        ((x as f32 + ox) * sc).floor() as i32,
+        ((y as f32 + oy) * sc).floor() as i32,
+        ((x + w) as f32 * sc + ox * sc).ceil() as i32,
+        ((y + h) as f32 * sc + oy * sc).ceil() as i32);
     saved
 }
 
@@ -682,4 +965,19 @@ pub(crate) unsafe fn clip_end(g: *mut c_void, dc: HDC, st: (i32, u32)) {
     let (dc_state, gs) = st;
     if gs != 0 { GdipRestoreGraphics(g, gs); }
     clip_pop(dc, dc_state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{find_ascii_ci, fnv};
+
+    #[test]
+    fn case_insensitive_search_preserves_utf8_offsets() {
+        let hay = "稻香 Hello 世界";
+        assert_eq!(find_ascii_ci(hay, "hello", 0), Some(hay.find("Hello").unwrap()));
+        assert_eq!(find_ascii_ci(hay, "世界", 0), Some(hay.find("世界").unwrap()));
+        assert_eq!(find_ascii_ci(hay, "HELLO", "稻香 ".len()), Some(0));
+        assert_eq!(find_ascii_ci(hay, "x", 0), None);
+        assert_ne!(fnv("a"), fnv("b"));
+    }
 }

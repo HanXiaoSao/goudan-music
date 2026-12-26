@@ -107,12 +107,18 @@ pub(crate) struct Outcome {
 /// 起一个一次性扫描线程，`recursive = false` 时只扫每个根目录的第一层文件。
 pub(crate) fn spawn_opts(paths: Vec<String>, known: Vec<String>, recursive: bool)
     -> (Arc<Progress>, Receiver<Outcome>) {
+    spawn_opts_with_cache(paths, known, recursive, None)
+}
+
+/// 启动首扫可复用界面刚读过的缓存快照，避免扫描线程再次读盘解析同一文件。
+pub(crate) fn spawn_opts_with_cache(paths: Vec<String>, known: Vec<String>, recursive: bool,
+    seed: Option<crate::scan_cache::CacheMap>) -> (Arc<Progress>, Receiver<Outcome>) {
     let progress = Arc::new(Progress::default());
     let (tx, rx) = channel();
     let p = progress.clone();
     ACTIVE.store(true, Ordering::Relaxed);
     thread::spawn(move || {
-        let out = run_opts(&paths, &known, &p, recursive);
+        let out = run_opts_with_cache(&paths, &known, &p, recursive, seed);
         let _ = tx.send(out);
         // 不在这里清 ACTIVE：结果还没被应用时先撤进度条会闪一下
     });
@@ -202,6 +208,11 @@ pub(crate) fn run(paths: &[String], known: &[String], progress: &Progress) -> Ou
 
 pub(crate) fn run_opts(paths: &[String], known: &[String], progress: &Progress,
                        recursive: bool) -> Outcome {
+    run_opts_with_cache(paths, known, progress, recursive, None)
+}
+
+pub(crate) fn run_opts_with_cache(paths: &[String], known: &[String], progress: &Progress,
+                       recursive: bool, seed: Option<crate::scan_cache::CacheMap>) -> Outcome {
     let mut out = Outcome {
         added: Vec::new(),
         updated: Vec::new(),
@@ -240,7 +251,7 @@ pub(crate) fn run_opts(paths: &[String], known: &[String], progress: &Progress,
 
     let found: HashSet<String> = files.iter().cloned().collect();
     let known_set: HashSet<&str> = known.iter().map(|s| s.as_str()).collect();
-    let mut cache = crate::scan_cache::load();
+    let mut cache = seed.unwrap_or_else(crate::scan_cache::load);
     let mut dirty = false;
 
     // 2) 逐个对比指纹：没变的不打开文件
@@ -253,16 +264,15 @@ pub(crate) fn run_opts(paths: &[String], known: &[String], progress: &Progress,
         progress.done.store(i + 1, Ordering::Relaxed);
 
         let fp = crate::scan_cache::fingerprint(f);
-        let hit = fp.and_then(|(sz, mt)| {
-            cache.get(f)
-                .filter(|e| e.size == sz && e.mtime == mt)
-                .map(|e| e.to_track(f))
-        });
+        let cache_hit = match fp {
+            Some((sz, mt)) => cache.get(f).is_some_and(|e| e.size == sz && e.mtime == mt),
+            None => false,
+        };
 
         if known_set.contains(f.as_str()) {
-            // 已入库：指纹一致就跳过；变了才重解析。解析失败保留旧条目，
-            // 不让"一次读失败"把用户的歌从曲库里弄丢。
-            if hit.is_some() || fp.is_none() {
+            // 已入库：指纹一致就跳过；变了或缓存缺失才重解析。
+            // 命中时不再为了判断 `is_some` 克隆整首 Track 的字符串字段。
+            if cache_hit || fp.is_none() {
                 continue;
             }
             match scan_track(f) {
@@ -278,19 +288,18 @@ pub(crate) fn run_opts(paths: &[String], known: &[String], progress: &Progress,
             continue;
         }
 
-        let tr = match hit {
-            Some(t) => Some(t),
-            None => {
-                let parsed = scan_track(f);
-                if parsed.is_none() {
-                    out.errors += 1;
-                }
-                if let (Some(tr), Some((sz, mt))) = (parsed.as_ref(), fp) {
-                    cache.insert(f.clone(), crate::scan_cache::Entry::from_track(tr, sz, mt));
-                    dirty = true;
-                }
-                parsed
+        let tr = if cache_hit {
+            cache.get(f).map(|e| e.to_track(f))
+        } else {
+            let parsed = scan_track(f);
+            if parsed.is_none() {
+                out.errors += 1;
             }
+            if let (Some(tr), Some((sz, mt))) = (parsed.as_ref(), fp) {
+                cache.insert(f.clone(), crate::scan_cache::Entry::from_track(tr, sz, mt));
+                dirty = true;
+            }
+            parsed
         };
         if let Some(tr) = tr {
             out.added.push(tr);
@@ -449,5 +458,45 @@ mod tests {
         assert!(!out.complete);
         assert!(out.removed.is_empty());
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    fn tiny_wav(dir: &Path, name: &str) -> String {
+        let p = dir.join(name);
+        let rate = 8000u32;
+        let samples = 16u32;
+        let data_len = samples * 2;
+        let mut b = Vec::with_capacity(44 + data_len as usize);
+        b.extend_from_slice(b"RIFF"); b.extend_from_slice(&(36 + data_len).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt "); b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes()); b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&rate.to_le_bytes()); b.extend_from_slice(&(rate * 2).to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes()); b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data"); b.extend_from_slice(&data_len.to_le_bytes());
+        b.resize(44 + data_len as usize, 0);
+        std::fs::write(&p, b).unwrap();
+        p.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn background_scan_with_seeded_cache_returns_added_track() {
+        let dir = std::env::temp_dir().join(format!("rp_scan_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = tiny_wav(&dir, "tone.wav");
+        let root = dir.to_string_lossy().to_string();
+        let (progress, rx) = spawn_opts_with_cache(vec![root.clone()], Vec::new(), false, Some(HashMap::new()));
+        let out = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!progress.cancelled());
+        assert!(out.complete && out.removed.is_empty());
+        assert_eq!(out.added.len(), 1);
+        assert_eq!(out.added[0].path, wav);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

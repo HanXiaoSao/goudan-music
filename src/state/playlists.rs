@@ -1,6 +1,19 @@
 //! 见 `state/mod.rs`：本文件只放 `impl State` 的一个职责切面。
 use super::*;
 
+/// 按路径去重追加，保持已有顺序与传入顺序；返回新增条数。
+fn merge_unique_paths(existing: &mut Vec<String>, incoming: Vec<String>) -> usize {
+    let mut seen: HashSet<String> = existing.iter().cloned().collect();
+    let mut added = 0usize;
+    for p in incoming {
+        if seen.insert(p.clone()) {
+            existing.push(p);
+            added += 1;
+        }
+    }
+    added
+}
+
 /// 规范化并校验歌单名：去首尾空白、连续空白折叠为单个空格、≤32 字符。
 pub(crate) fn normalize_playlist_name(raw: &str) -> Result<String, &'static str> {
     let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -19,7 +32,21 @@ impl State {
     }
 
     /// 新建一个空歌单并返回下标；名字自动避开重名，主题色按数量轮换
+    /// 当前存活曲目的路径索引；歌单解析/队列恢复共用，避免逐路径线性扫描。
+    pub(crate) fn path_index(&self) -> HashMap<&str, usize> {
+        self.tracks.iter().enumerate()
+            .filter(|(i, _)| self.is_alive(*i))
+            .map(|(i, t)| (t.path.as_str(), i))
+            .collect()
+    }
+
     pub(crate) fn new_playlist(&mut self) -> usize {
+        let pi = self.push_empty_playlist();
+        self.cfg.save();
+        pi
+    }
+
+    fn push_empty_playlist(&mut self) -> usize {
         let mut n = self.cfg.playlists.len() + 1;
         let name = loop {
             let cand = format!("我的歌单 {}", n);
@@ -28,9 +55,37 @@ impl State {
         };
         let tone = (self.cfg.playlists.len() % 5) as u8;
         self.cfg.playlists.push(crate::config::Playlist { name, tracks: Vec::new(), tone });
-        let pi = self.cfg.playlists.len() - 1;
+        self.cfg.playlists.len() - 1
+    }
+
+    /// 新建歌单并批量加入曲目：一次去重、一次保存。
+    pub(crate) fn new_playlist_with_tracks(&mut self, tids: &[usize]) -> (String, usize) {
+        let pi = self.push_empty_playlist();
+        let added = self.add_tracks_to_playlist(pi, tids);
         self.cfg.save();
-        pi
+        (self.cfg.playlists[pi].name.clone(), added)
+    }
+
+    /// 批量加入曲目（按路径去重，保留现有顺序）。返回实际新增数量。
+    pub(crate) fn add_tracks_to_playlist(&mut self, pi: usize, tids: &[usize]) -> usize {
+        let paths: Vec<String> = tids.iter()
+            .filter_map(|&ti| self.tracks.get(ti))
+            .filter(|t| !t.path.is_empty())
+            .map(|t| t.path.clone())
+            .collect();
+        self.add_paths_to_playlist(pi, paths)
+    }
+
+    fn add_paths_to_playlist(&mut self, pi: usize, paths: Vec<String>) -> usize {
+        let Some(pl) = self.cfg.playlists.get_mut(pi) else { return 0 };
+        let added = merge_unique_paths(&mut pl.tracks, paths);
+        if added > 0 {
+            self.cfg.save();
+            if matches!(self.view, View::Playlist(x) | View::PlaylistAdd(x) if x == pi) {
+                self.rebuild_view_order();
+            }
+        }
+        added
     }
 
     pub(crate) fn delete_playlist(&mut self, pi: usize) {
@@ -46,7 +101,7 @@ impl State {
             _ => {}
         }
         self.hover_pl = None;
-        self.refresh_order();
+        self.rebuild_view_order();
     }
 
     /// 重命名：名称先规范化，忽略大小写查重（排除自身）。返回给 Toast 用的提示。
@@ -69,7 +124,7 @@ impl State {
         self.pl_filter = q;
         self.scroll_list = 0.0;
         self.scroll_list_t = 0.0;
-        self.refresh_order();
+        self.rebuild_view_order();
     }
 
     /// 歌单页底部总时长（按当前可见曲目累加，筛选时同步反映筛选结果）
@@ -80,13 +135,10 @@ impl State {
     /// 歌单里存活曲目按加入顺序的下标表（随机播放 / 播放全部都基于它）
     fn playlist_indices(&self, pi: usize) -> Vec<usize> {
         let Some(pl) = self.cfg.playlists.get(pi) else { return Vec::new() };
-        let mut v = Vec::with_capacity(pl.tracks.len());
-        for p in &pl.tracks {
-            if let Some(i) = self.tracks.iter().position(|t| &t.path == p) {
-                if self.is_alive(i) { v.push(i); }
-            }
-        }
-        v
+        let index = self.path_index();
+        pl.tracks.iter()
+            .filter_map(|p| index.get(p.as_str()).copied())
+            .collect()
     }
 
     /// 播放整个歌单：忽略页内筛选词，按加入顺序覆盖队列并播放第一首。
@@ -131,7 +183,7 @@ impl State {
         self.cfg.save();
         // 歌单页正在显示它，行要立刻增删
         if matches!(self.view, View::Playlist(x) if x == pi) {
-            self.refresh_order();
+            self.rebuild_view_order();
         }
     }
 
@@ -142,14 +194,23 @@ impl State {
         if let Some(pos) = pl.tracks.iter().position(|x| x == &path) {
             pl.tracks.remove(pos);
             self.cfg.save();
-            self.refresh_order();
+            self.rebuild_view_order();
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_playlist_name;
+    use super::{merge_unique_paths, normalize_playlist_name};
+
+    #[test]
+    fn batch_playlist_add_is_deduped_and_ordered() {
+        let mut list = vec!["a".to_string(), "b".to_string()];
+        let added = merge_unique_paths(&mut list, vec!["b".into(), "c".into(), "c".into(), "a".into()]);
+        assert_eq!(added, 1);
+        assert_eq!(list, vec!["a", "b", "c"]);
+        assert_eq!(merge_unique_paths(&mut list, vec!["c".into()]), 0);
+    }
 
     #[test]
     fn playlist_name_is_normalized_and_validated() {

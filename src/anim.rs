@@ -20,6 +20,8 @@ pub(crate) const D_POP: u32 = 200;
 pub(crate) const D_PAGE: u32 = 200;
 /// 滑块 / 滚动
 pub(crate) const D_SLIDE: u32 = 220;
+/// 歌词当前句高亮过渡
+pub(crate) const D_LYRIC: u32 = 240;
 /// 动画帧间隔：60Hz。ticker 在动画期间按这个节奏唤醒。
 pub(crate) const D_FRAME: u32 = 16;
 

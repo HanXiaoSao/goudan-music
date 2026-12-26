@@ -28,18 +28,18 @@
   --ease:cubic-bezier(.2,.8,.25,1);
 }
 :root[data-theme="dark"]{
-  --bg:#0B0C11; --side:#0E1016; --panel:#141720; --panel-2:#191D27;
-  --hover:rgba(255,255,255,.055); --active:rgba(255,255,255,.09);
-  --line:rgba(255,255,255,.075); --line-2:rgba(255,255,255,.13);
-  --t1:#F6F7FB; --t2:#AAB0C0; --t3:#6E7486;
+  --bg:#0B0C11; --side:#0D0F16; --panel:#141721; --panel-2:#1B1F2B;
+  --hover:rgba(255,255,255,.078); --active:rgba(255,255,255,.129);
+  --line:rgba(255,255,255,.094); --line-2:rgba(255,255,255,.173);
+  --t1:#F6F7FB; --t2:#B8BECE; --t3:#858DA1;
   --shadow:0 18px 50px rgba(0,0,0,.45);
   --stage:#07080B;
 }
 :root[data-theme="light"]{
-  --bg:#F6F7FB; --side:#FFFFFF; --panel:#FFFFFF; --panel-2:#F2F3F8;
-  --hover:rgba(20,22,32,.05); --active:rgba(20,22,32,.09);
-  --line:rgba(20,22,32,.08); --line-2:rgba(20,22,32,.15);
-  --t1:#14161D; --t2:#5B6072; --t3:#9DA2B2;
+  --bg:#F2F4F8; --side:#FFFFFF; --panel:#FFFFFF; --panel-2:#ECEFF5;
+  --hover:rgba(20,22,32,.059); --active:rgba(20,22,32,.106);
+  --line:rgba(20,22,32,.094); --line-2:rgba(20,22,32,.173);
+  --t1:#14161D; --t2:#4E5466; --t3:#60687C;
   --shadow:0 16px 44px rgba(30,34,50,.14);
   --stage:#E9EBF2;
 }
@@ -223,6 +223,13 @@ body{
 .view-title span{color:var(--t3);font-weight:400;font-size:14px;margin-left:10px}
 .view-lead{font-size:12px;color:var(--t3);margin-top:6px}
 .subhead{display:flex;align-items:center;justify-content:space-between;margin:4px 0 16px}
+.sg-row{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:8px}
+.sg-card{display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:linear-gradient(180deg,var(--panel),var(--panel-2));cursor:pointer;text-align:left}
+.sg-card:hover{border-color:var(--accent);box-shadow:0 6px 18px rgba(0,0,0,.18)}
+.sg-card .av{width:34px;height:34px;border-radius:50%;flex:none;background:linear-gradient(135deg,var(--accent),var(--accent-2))}
+.sg-card b{font-size:13px;font-weight:600;color:var(--t1);display:block}
+.sg-card span{font-size:11px;color:var(--t3);display:block;margin-top:2px}
+mark{color:var(--accent);background:transparent}
 .subhead h3{font-size:16px;font-weight:700}
 .view-tools{display:flex;gap:8px;align-items:center}
 .tool-btn{
@@ -430,12 +437,12 @@ body{
 }
 .imm-close .ic{width:18px;height:18px}
 .imm-mode{
-  position:absolute;right:18px;top:16px;width:34px;height:34px;border-radius:50%;z-index:3;
+  position:absolute;right:18px;bottom:18px;width:34px;height:34px;border-radius:50%;z-index:3;
   border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);
   color:#fff;cursor:pointer;display:grid;place-items:center;
 }
 .imm-mode .ic{width:17px;height:17px}
-.imm-menu{position:absolute;right:18px;top:58px;width:104px;padding:6px;border-radius:8px;z-index:4;
+.imm-menu{position:absolute;right:18px;bottom:60px;width:104px;padding:6px;border-radius:8px;z-index:4;
   background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow);display:none}
 .imm-menu.show{display:block}
 .imm-opt{display:flex;align-items:center;gap:8px;height:34px;padding:0 8px;border-radius:6px;
@@ -783,7 +790,8 @@ body{
             <div class="stat" id="artistDetailStat">—</div>
             <div class="play-row">
               <button class="dbtn"><svg class="ic fill"><use href="#i-play"/></svg>播放全部</button>
-              <button class="dbtn ghost"><svg class="ic"><use href="#i-add"/></svg>加入歌单</button>
+              <button class="dbtn ghost"><svg class="ic"><use href="#i-shuffle"/></svg>随机播放全部</button>
+              <button class="dbtn ghost"><svg class="ic"><use href="#i-add"/></svg>整组加入歌单</button>
             </div>
           </div>
         </div>
@@ -804,7 +812,8 @@ body{
             <div class="stat" id="albumDetailStat">—</div>
             <div class="play-row">
               <button class="dbtn"><svg class="ic fill"><use href="#i-play"/></svg>播放全部</button>
-              <button class="dbtn ghost"><svg class="ic"><use href="#i-add"/></svg>加入歌单</button>
+              <button class="dbtn ghost"><svg class="ic"><use href="#i-shuffle"/></svg>随机播放全部</button>
+              <button class="dbtn ghost"><svg class="ic"><use href="#i-add"/></svg>整组加入歌单</button>
             </div>
           </div>
         </div>
@@ -855,11 +864,22 @@ body{
             <div class="view-title" id="searchTitle">“—” 的搜索结果</div>
             <div class="view-lead" id="searchLead">0 个结果 · 跨全部文件夹</div>
           </div>
-          <button class="btn" style="height:34px;padding:0 16px;border-radius:99px;font-size:12px;font-weight:700;background:var(--accent);color:#fff;border:0">播放全部</button>
+          <button class="btn" id="searchPlayAll" style="height:34px;padding:0 16px;border-radius:99px;font-size:12px;font-weight:700;background:var(--accent);color:#fff;border:0">播放全部</button>
         </div>
-        <div class="table" style="margin-top:18px">
-          <div class="thead"><div class="c">#</div><div>歌曲</div><div>歌手</div><div>专辑</div><div class="r">时长</div></div>
-          <div id="searchRows"></div>
+        <div id="searchArtistsSec" style="display:none;margin-top:18px">
+          <div class="subhead"><h3>歌手</h3></div>
+          <div class="sg-row" id="searchArtists"></div>
+        </div>
+        <div id="searchAlbumsSec" style="display:none;margin-top:18px">
+          <div class="subhead"><h3>专辑</h3></div>
+          <div class="sg-row" id="searchAlbums"></div>
+        </div>
+        <div id="searchSongsSec">
+          <div class="subhead" style="margin-top:18px"><h3>歌曲</h3></div>
+          <div class="table">
+            <div class="thead"><div class="c">#</div><div>歌曲</div><div>歌手</div><div>专辑</div><div class="r">时长</div></div>
+            <div id="searchRows"></div>
+          </div>
         </div>
       </div>
 
@@ -1009,7 +1029,6 @@ body{
         <div class="panel">
           <h4>界面细节</h4>
           <div class="srow no-first"><div><div class="k">显示专辑封面</div><div class="d">在列表、播放栏与沉浸页显示封面图</div></div><div class="switch on"></div></div>
-          <div class="srow"><div><div class="k">显示 A-Z 索引栏</div><div class="d">在长列表右侧显示字母快速跳转</div></div><div class="switch on"></div></div>
           <div class="srow"><div><div class="k">窗口圆角</div><div class="d">Windows 11 下使用系统圆角边框</div></div><div class="switch on"></div></div>
         </div>
       </div>
@@ -1347,15 +1366,25 @@ document.getElementById('winClose').onclick=()=>document.getElementById('confirm
 document.getElementById('confirmTray').onclick=document.getElementById('confirmQuit').onclick=()=>document.getElementById('confirm').classList.remove('show');
 document.getElementById('confirm').onclick=e=>{ if(e.target.id==='confirm') e.currentTarget.classList.remove('show'); };
 document.addEventListener('keydown',e=>{ if(e.key==='Escape'){ document.getElementById('confirm').classList.remove('show'); document.getElementById('settings').classList.remove('show'); document.getElementById('imm').classList.remove('show'); document.getElementById('qpOverlay').classList.remove('show'); }});
+function markQ(s,q){ const i=s.toLowerCase().indexOf(q.toLowerCase()); return i<0?s:s.slice(0,i)+'<mark>'+s.slice(i,i+q.length)+'</mark>'+s.slice(i+q.length); }
 document.getElementById('searchInput').addEventListener('keydown',e=>{
   if(e.key!=='Enter') return;
   const q=e.target.value.trim(); if(!q) return;
-  const hits=songs.map((s,i)=>i).filter(i=>(songs[i][0]+' '+songs[i][1]+' '+songs[i][2]).toLowerCase().includes(q.toLowerCase()));
+  const ql=q.toLowerCase();
+  const hits=songs.map((s,i)=>i).filter(i=>(songs[i][0]+' '+songs[i][1]+' '+songs[i][2]).toLowerCase().includes(ql));
+  const ah=artists.map((a,i)=>i).filter(i=>artists[i][0].toLowerCase().includes(ql)).slice(0,3);
+  const lh=albums.map((a,i)=>i).filter(i=>(albums[i][0]+' '+albums[i][1]).toLowerCase().includes(ql)).slice(0,3);
   document.getElementById('searchTitle').textContent=`“${q}” 的搜索结果`;
-  document.getElementById('searchLead').textContent=hits.length?`${hits.length} 个结果 · 跨全部文件夹`:'没有匹配的歌曲 · 换个关键词试试';
-  document.getElementById('searchRows').innerHTML=trackRows(hits.length?hits:[]);
+  document.getElementById('searchLead').textContent=(ah.length||lh.length||hits.length)?`${ah.length} 位歌手 · ${lh.length} 张专辑 · ${hits.length} 首歌曲 · 跨全部文件夹`:'没有匹配的内容 · 换个关键词试试';
+  const aSec=document.getElementById('searchArtistsSec'), lSec=document.getElementById('searchAlbumsSec');
+  aSec.style.display=ah.length?'block':'none'; lSec.style.display=lh.length?'block':'none';
+  document.getElementById('searchArtists').innerHTML=ah.map(i=>`<div class="sg-card" data-sa="${i}"><div class="av"></div><div><b>${markQ(artists[i][0],q)}</b><span>${artists[i][1]} 首歌曲</span></div></div>`).join('');
+  document.getElementById('searchAlbums').innerHTML=lh.map(i=>`<div class="sg-card" data-sb="${i}"><div class="av" style="border-radius:8px"></div><div><b>${markQ(albums[i][0],q)}</b><span>${markQ(albums[i][1],q)}</span></div></div>`).join('');
+  document.getElementById('searchRows').innerHTML=trackRows(hits);
   setView('search',null);
 });
+document.getElementById('searchArtists').onclick=e=>{ const el=e.target.closest('[data-sa]'); if(el){ document.getElementById('searchInput').value=''; openArtist(+el.dataset.sa); } };
+document.getElementById('searchAlbums').onclick=e=>{ const el=e.target.closest('[data-sb]'); if(el){ document.getElementById('searchInput').value=''; openAlbum(+el.dataset.sb); } };
 
 // 播放栏
 function togglePlay(){ playing=!playing; renderPlaybar(); }

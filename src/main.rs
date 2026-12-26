@@ -36,11 +36,10 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::ptr;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use winapi::ctypes::c_void;
 use winapi::shared::windef::{HWND, POINT, RECT};
 use winapi::um::processthreadsapi::{GetCurrentThread, SetThreadPriority};
 use winapi::um::winbase::THREAD_PRIORITY_ABOVE_NORMAL;
@@ -49,7 +48,7 @@ use winapi::um::winuser::{GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT, VK_LW
 use winapi::um::shellapi::DragAcceptFiles;
 use winapi::um::winuser::ShowWindow;
 use winapi::um::wingdi::{BitBlt, SRCCOPY};
-use winapi::um::winuser::{GetCursorPos, GetSystemMetrics, PostMessageW, InvalidateRect, IsIconic, IsZoomed, ScreenToClient, SetClassLongPtrW, SetWindowLongPtrW, GetWindowLongPtrW, SetWindowPos, GCLP_HBRBACKGROUND, GWLP_WNDPROC, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOZORDER, SWP_NOMOVE, SWP_NOSIZE, WS_EX_ACCEPTFILES, SetTimer, KillTimer, WS_CLIPSIBLINGS, WS_CLIPCHILDREN, GetDoubleClickTime, SW_MAXIMIZE, SW_MINIMIZE, WM_CLOSE, WS_CAPTION, WS_THICKFRAME, WS_SYSMENU, WS_MINIMIZEBOX, WS_MAXIMIZEBOX, GWL_STYLE, GWL_EXSTYLE, WS_EX_CLIENTEDGE, WS_EX_STATICEDGE, WS_EX_WINDOWEDGE, WS_EX_DLGMODALFRAME};
+use winapi::um::winuser::{GetCursorPos, GetSystemMetrics, PostMessageW, IsIconic, IsZoomed, ScreenToClient, SetClassLongPtrW, SetWindowLongPtrW, GetWindowLongPtrW, SetWindowPos, GCLP_HBRBACKGROUND, GWLP_WNDPROC, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOZORDER, SWP_NOMOVE, SWP_NOSIZE, WS_EX_ACCEPTFILES, SetTimer, KillTimer, WS_CLIPSIBLINGS, WS_CLIPCHILDREN, GetDoubleClickTime, SW_MAXIMIZE, SW_MINIMIZE, WM_CLOSE, WS_CAPTION, WS_THICKFRAME, WS_SYSMENU, WS_MINIMIZEBOX, WS_MAXIMIZEBOX, GWL_STYLE, GWL_EXSTYLE, WS_EX_CLIENTEDGE, WS_EX_STATICEDGE, WS_EX_WINDOWEDGE, WS_EX_DLGMODALFRAME};
 
 // ---------------------------------------------------------------------------
 // Frameless window plumbing
@@ -64,10 +63,10 @@ use winapi::um::winuser::{GetCursorPos, GetSystemMetrics, PostMessageW, Invalida
 use crate::app::{begin_scan, load_cached_tracks, now_ms, play_at, scan_now, step_track, want_set, window_box};
 use crate::audio::start_audio;
 use crate::render::cover::{CoverDone, CoverJob, cover_worker};
-use crate::render::gfx::{GdipCreateFromHDC, GdipDeleteGraphics, GdiplusShutdown, GdiplusStartup, GpStartupInput};
+use crate::render::gfx::{GdiplusShutdown, GdiplusStartup, GpStartupInput};
 use crate::layout::Layout;
 use crate::lyrics::lyric_index;
-use crate::render::{BackBuffer, client_size, paint_all, paint_panels};
+use crate::render::{BackBuffer, client_size, logical_size, logical_xy, paint_all, paint_panels};
 use crate::state::{PlayMode, State, View};
 use crate::theme::{set_accent, set_dark};
 use crate::ui::immersive::ImmBg;
@@ -79,8 +78,11 @@ static mut VOL_LAST_MS: u64 = 0;
 /// Toast / OSD 到期定时器：窗口过程置位，绘制线程消费并清掉提示。
 pub(crate) static TOAST_FIRE: AtomicBool = AtomicBool::new(false);
 pub(crate) const TOAST_TIMER: usize = 12;
+pub(crate) const CONFIG_TIMER: usize = 13;
 /// 设置页切换输出设备/缓冲大小后请求重建输出流
 pub(crate) static OUTPUT_REBUILD: AtomicBool = AtomicBool::new(false);
+/// 封面线程已送回结果；ticker 见到才失效主面板，不再每 30ms 空刷。
+pub(crate) static COVER_READY: AtomicBool = AtomicBool::new(false);
 /// 系统主题发生变化（WM_SETTINGCHANGE）
 pub(crate) static THEME_CHANGED: AtomicBool = AtomicBool::new(false);
 
@@ -105,8 +107,8 @@ pub(crate) unsafe fn refresh_tip(ch: HWND, s: &crate::state::State, l: &Layout) 
     TIP_LAST.with(|cell| {
         let prev = cell.get();
         if !same_rect(prev, next) {
-            if let Some(r) = prev { InvalidateRect(ch, &r, 0); }
-            if let Some(r) = next { InvalidateRect(ch, &r, 0); }
+            if let Some(r) = prev { crate::render::invalidate_logical(ch, &r, 0); }
+            if let Some(r) = next { crate::render::invalidate_logical(ch, &r, 0); }
             cell.set(next);
         }
     });
@@ -202,7 +204,7 @@ unsafe fn make_frameless(wh: HWND, canvas: HWND) {
 
 fn main() {
     install_panic_hook();
-    unsafe { enable_dpi_awareness(); }
+    unsafe { enable_dpi_awareness(); crate::platform::init_ui_scale(); }
     let input = GpStartupInput { version: 1, debug_event_callback: ptr::null_mut(),
         suppress_background_thread: 0, suppress_external_codecs: 0 };
     let mut token = 0usize;
@@ -255,19 +257,20 @@ fn main() {
         rows: Vec::new(), row_y: Vec::new(), row_ord: Vec::new(), rows_h: 0.0,
         hover_folder: None, hover_nav_folder: None,
         album_order: Vec::new(),
-        az: [false; 27],
         scroll_list: 0.0,
         scroll_list_t: 0.0,
         scroll_fade: 0.0, scroll_hold: 0, scroll_hover: false, hover_prog: false,
         tip_x: 0.0, tip_y: 0.0,
         hover_row: None, hover_nav: 0, hover_btn: 0,
+        hover_search_artist: None, hover_search_album: None,
         hover_pl: None, hover_side_pl: None, renaming: None,
         ctx: None, ctx_kind: Default::default(), hover_ctx: None, pressed_ctx: None,
         queue: Vec::new(), shuffle: Vec::new(), shuffle_pos: 0,
         play_mode: PlayMode::from_str(effective_mode),
         folder_filter: None,
-        search_input: String::new(), search_query: String::new(), search_hits: Vec::new(),
-        hover_letter: None, selected: None, last_click: None,
+        search_input: String::new(), search_query: String::new(), search_terms: Vec::new(), search_hits: Vec::new(),
+        search_artist_hits: Vec::new(), search_album_hits: Vec::new(),
+        selected: None, last_click: None,
         close_ask: false, close_remember: false, resume_ms: 0,
         sel: std::collections::BTreeSet::new(), sel_anchor: None,
         drag_slider: None, vol_before_mute: cfg.volume, pressed_btn: 0, pressed_row: None,
@@ -278,12 +281,13 @@ fn main() {
         cache: crate::state::Caches { cover_gen: 1, seq: 1, ..Default::default() },
         lrc: Vec::new(), lrc_idx: -1, pl_filter: String::new(),
         pl_delete_ask: None, hotkey_record: None, lyric_menu: false, grid_filter: 0,
-        toast: None,
+        toast: None, toast_at: 0,
+        lrc_prev: -1, lrc_seen: -1, lrc_anim_at: 0, hover_at: 0, hover_scope: 0,
         immersive: false, lrc_y: 0.0, anim: false,
         queue_open: false, queue_scroll: 0.0, queue_scroll_t: 0.0,
         queue_hover: None, queue_pressed: None, queue_selected: None,
         queue_drag: None, queue_drop: 0,
-        scan: None, pending_scan: None, notice: None, settings_page: 0,
+        scan: None, pending_scan: None, restore_queue_pending: true, notice: None, settings_page: 0,
         anim_page_at: 0, anim_pop_at: 0,
         press_scale: 1.0, press_from: 1.0, press_at: 0, press_target: 1.0,
         scroll_list_from: 0.0, scroll_list_at: 0, scroll_list_last: 0.0,
@@ -297,9 +301,10 @@ fn main() {
     }
 
     nwg::init().expect("nwg init");
+    let ui_sc = crate::platform::ui_scale();
     let mut window = nwg::Window::default();
     nwg::Window::builder()
-        .size((1200, 800))
+        .size(((1200.0 * ui_sc) as i32, (800.0 * ui_sc) as i32))
         .title("RustPlayer - Stage6")
         .flags(nwg::WindowFlags::MAIN_WINDOW | nwg::WindowFlags::VISIBLE)
         .ex_flags(WS_EX_ACCEPTFILES)
@@ -330,16 +335,18 @@ fn main() {
         state.borrow_mut().notify("系统托盘不可用（权限不匹配），关闭将最小化到任务栏");
     }
     let (w, h) = client_size(wh);
+    let (lw, lh) = logical_size(wh);
     unsafe {
         SetWindowPos(ch, ptr::null_mut(), 0, 0, w as i32, h as i32,
             SWP_NOZORDER | SWP_NOACTIVATE);
         create_search_edit(wh);
         create_playlist_edit(wh);
-        edit_place(&Layout::new(w as f32, h as f32));
+        edit_place(&Layout::new(lw as f32, lh as f32));
     }
 
     let pending = Arc::new(AtomicUsize::new(0));
     let anim = Arc::new(AtomicBool::new(false));
+    let anim_scope = Arc::new(AtomicU8::new(0xFF));
     // 节拍器（ticker.rs）：动画 16ms、等封面 30ms、扫描 120ms、播放 100ms，
     // 其余情况**无限期等待**，由事件循环的 wake() 唤醒。隐藏 / 最小化时一律空闲。
     let ticker = Arc::new(crate::ticker::Ticker::new());
@@ -349,6 +356,7 @@ fn main() {
         let cv = ch as usize;
         let pend = pending.clone();
         let anim_t = anim.clone();
+        let scope_t = anim_scope.clone();
         let tk = ticker.clone();
         thread::spawn(move || {
             use crate::ticker::{classify, interval, Frame};
@@ -365,24 +373,56 @@ fn main() {
                     tk.wait(crate::ticker::IDLE_BACKSTOP_MS);
                     continue;
                 }
-                let (cw, chh) = client_size(win as HWND);
+                let (cw, chh) = logical_size(win as HWND);
                 let l = Layout::new(cw as f32, chh as f32);
                 if frame == Frame::Animating {
-                    unsafe { InvalidateRect(cv as HWND, ptr::null(), 0); }
+                    let scope = scope_t.load(Ordering::Relaxed);
+                    if scope == 0 || scope == 0xFF || scope & crate::ticker::DIRTY_IMM != 0 {
+                        unsafe { crate::render::invalidate_logical(cv as HWND, ptr::null(), 0); }
+                    } else {
+                        unsafe {
+                            use crate::ticker::*;
+                            if scope & DIRTY_MAIN != 0 {
+                                crate::render::invalidate_logical(cv as HWND, &l.main_panel(), 0);
+                            }
+                            if scope & DIRTY_SIDE != 0 {
+                                crate::render::invalidate_logical(cv as HWND, &l.side_panel(), 0);
+                            }
+                            if scope & DIRTY_BAR != 0 {
+                                crate::render::invalidate_logical(cv as HWND, &l.bar_panel(), 0);
+                            }
+                            if scope & DIRTY_TITLE != 0 {
+                                crate::render::invalidate_logical(cv as HWND, &l.title_panel(), 0);
+                            }
+                            if scope & DIRTY_QUEUE != 0 {
+                                let mut r = l.queue_rect();
+                                r.left -= 28; r.top -= 28; r.right += 28; r.bottom += 28;
+                                crate::render::invalidate_logical(cv as HWND, &r, 0);
+                            }
+                            if scope & DIRTY_SCROLL != 0 {
+                                let r = crate::layout::rect(
+                                    l.main_x + l.main_w - 12.0, l.main_y,
+                                    12.0, l.main_h);
+                                crate::render::invalidate_logical(cv as HWND, &r, 0);
+                            }
+                        }
+                    }
                 } else {
-                    if waiting {
-                        unsafe { InvalidateRect(cv as HWND, &l.main_panel(), 0); }
+                    if waiting && crate::COVER_READY.swap(false, Ordering::Relaxed) {
+                        unsafe { crate::render::invalidate_logical(cv as HWND, &l.main_panel(), 0); }
                     }
                     // 扫描中只脏标题条（进度文字 + 进度线），不碰列表
                     if scanning {
-                        unsafe { InvalidateRect(cv as HWND, &l.title_panel(), 0); }
+                        unsafe { crate::render::invalidate_logical(cv as HWND, &l.title_panel(), 0); }
                     }
                     // 只脏底栏：整帧重绘是后台播放空转的根源
                     if playing {
-                        let ms = sh.elapsed_ms();
-                        if ms != last_ms {
-                            last_ms = ms;
-                            unsafe { InvalidateRect(cv as HWND, &l.bar_panel(), 0); }
+                        // 进度条与时间文本的最小可见单位是 1 秒；原先 100ms 一次重画整条底栏，
+                        // 每秒 10 次却只有最后一次看得出变化。按秒变化失效即可。
+                        let secs = sh.elapsed_ms() / 1000;
+                        if secs != last_ms {
+                            last_ms = secs;
+                            unsafe { crate::render::invalidate_logical(cv as HWND, &l.bar_panel(), 0); }
                         }
                     }
                 }
@@ -404,9 +444,9 @@ fn main() {
         if !all.is_empty() {
             if paths.is_empty() {
                 // 正常启动：先用 scan.bin 秒填曲库，再后台校准（窗口不再等扫描）
-                load_cached_tracks(&state);
+                let seed = load_cached_tracks(&state);
                 if state.borrow().cfg.auto_scan {
-                    begin_scan(&state, &all);
+                    crate::app::begin_scan_with_cache(&state, &all, seed);
                 } else {
                     log::info("启动时自动扫描已关闭，跳过后台扫描");
                 }
@@ -415,7 +455,13 @@ fn main() {
                 scan_now(&state, &audio, &all);
             }
             // 曲库就绪后才能把上次的队列路径映射回曲目下标
-            state.borrow_mut().restore_queue();
+            // 先用缓存秒填时，曲目已经在内存里，可以立即恢复；
+            // 缓存为空时留给首次扫描完成后再恢复，避免把路径快照提前清掉。
+            if !state.borrow().tracks.is_empty() {
+                let mut s = state.borrow_mut();
+                s.restore_queue();
+                s.restore_queue_pending = false;
+            }
             // 恢复态没有走 play_at，托盘提示要单独补一次
             if let Some(ti) = state.borrow().current {
                 if let Some(t) = state.borrow().tracks.get(ti) {
@@ -456,6 +502,7 @@ fn main() {
     let imm = Rc::new(RefCell::new(ImmBg::default()));
     let cb_imm = imm.clone();
     let cb_anim = anim.clone();
+    let cb_scope = anim_scope.clone();
     let ticker_ui = ticker.clone();
     let cb_jobs = job_tx.clone();
     let cb_done = done_rx;
@@ -486,16 +533,20 @@ fn main() {
                     }
                 }
                 let (cw, chh) = client_size(ch);
-                let l = Layout::new(cw as f32, chh as f32);
+                let (lw, lh) = logical_size(ch);
+                let l = Layout::new(lw as f32, lh as f32);
                 unsafe {
                     let mut bb = cb_back.borrow_mut();
                     let recreated = bb.ensure(ps.hdc, cw as i32, chh as i32);
                     if bb.dc.is_null() { paint.end_paint(&ps); return; }
-                    let mut g: *mut c_void = ptr::null_mut();
-                    if GdipCreateFromHDC(bb.dc, &mut g) != 0 || g.is_null() {
+                    let g = bb.g;
+                    if g.is_null() {
                         paint.end_paint(&ps);
                         return;
                     }
+                    // 复用的 Graphics 可能留着上一帧的裁剪/变换，每帧先归零。
+                    crate::render::gfx::GdipResetClip(g);
+                    crate::render::gfx::GdipResetWorldTransform(g);
                     let mut s = cb_state.borrow_mut();
                     // 系统主题变化（跟随系统）
                     if crate::THEME_CHANGED.swap(false, Ordering::Relaxed)
@@ -507,7 +558,7 @@ fn main() {
                                 s.cfg.save();
                                 set_dwm_border(wh);
                                 let e = EDIT_HWND as HWND;
-                                if !e.is_null() { InvalidateRect(e, ptr::null(), 1); }
+                                if !e.is_null() { crate::render::invalidate_logical(e, ptr::null(), 1); }
                             }
                         }
                     }
@@ -542,7 +593,7 @@ fn main() {
                                 s.notify(format!("扫描完成：新增 {added} 首，更新 {updated} 首"));
                             }
                         }
-                        InvalidateRect(ch, ptr::null(), 0);
+                        crate::render::invalidate_logical(ch, ptr::null(), 0);
                     }
                     // 输出流死了（拔耳机 / 驱动重置）：就地重建。环与进度都保留，
                     // 用户最多听到一次极短断音；失败则保留错误提示，下一帧继续重试。
@@ -561,7 +612,7 @@ fn main() {
                         };
                         s.notify(msg);
                         crate::log::error(&format!("音频输出错误 {err}：{msg}"));
-                        InvalidateRect(ch, ptr::null(), 0);
+                        crate::render::invalidate_logical(ch, ptr::null(), 0);
                     }
                     // 列表视口高度交给 State，`ensure_visible` 用它把当前行滚进视野
                     let (vh, off) = match s.view {
@@ -579,7 +630,7 @@ fn main() {
                     if let Some((rx, ry)) = RIGHT_CLICK.lock()
                         .unwrap_or_else(|e| e.into_inner()).take()
                     {
-                        let (x, y) = (rx as f32, ry as f32);
+                        let (x, y) = logical_xy(rx, ry);
                         s.ctx = None;
                         s.ctx_kind = Default::default();
                         let h = hit_test(&s, &l, x, y);
@@ -596,6 +647,8 @@ fn main() {
                         s.hover_card = None;
                         s.hover_pl = None;
                         s.hover_ctx = None;
+                        s.hover_search_artist = None;
+                        s.hover_search_album = None;
                     }
                     // the cursor left the window: drop every hover, then paint
                     // one full frame so nothing stays lit
@@ -604,9 +657,10 @@ fn main() {
                         s.hover_btn = 0;
                         s.hover_nav = 0;
                         s.hover_row = None;
+                        s.hover_search_artist = None;
+                        s.hover_search_album = None;
                         s.hover_folder = None;
                         s.hover_nav_folder = None;
-                        s.hover_letter = None;
                         s.scroll_hover = false;
                         s.hover_prog = false;
                         s.pressed_btn = 0;
@@ -691,7 +745,13 @@ fn main() {
                     let busy = s.step_anim();
 
                     // what this frame wants on screen, then sync the cache
-                    s.cache.want = want_set(&s, &l);
+                    let sig = crate::app::want_signature(&s, &l);
+                    if s.cache.want_sig != sig {
+                        let mut want = std::mem::take(&mut s.cache.want);
+                        want_set(&s, &l, &mut want);
+                        s.cache.want = want;
+                        s.cache.want_sig = sig;
+                    }
                     s.sync_covers(&cb_done, &cb_jobs);
                     cb_pending.store(s.cache.pending.len(), Ordering::Relaxed);
                     // 刚派了新封面任务：ticker 可能正睡在"无变化"上，叫醒它去等结果
@@ -699,13 +759,14 @@ fn main() {
                         ticker_ui.wake();
                     }
 
+                    cb_scope.store(s.anim_scope(crate::anim::now_ms()), Ordering::Relaxed);
                     cb_anim.store(s.anim || busy, Ordering::Relaxed);
                     let mut imm = cb_imm.borrow_mut();
                     let d = &ps.rcPaint;
                     // 队列弹窗跨底栏与内容区，增量分区重绘会留下残影，打开时走整帧。
                     // 关闭确认框同理：遮罩覆盖全窗，局部重绘会把它擦掉一半。
                     // 弹层都会越过底栏/主区边界，打开时一律整帧重绘，否则局部路径会把它擦掉一半
-                    let full = recreated || stale || s.queue_open || s.close_ask
+                    let full = recreated || stale || s.close_ask
                         || s.pl_delete_ask.is_some()
                         || (d.left <= 0 && d.top <= 0
                             && d.right >= cw as i32 && d.bottom >= chh as i32);
@@ -713,20 +774,30 @@ fn main() {
                         paint_all(g, bb.dc, bb.dc, &mut s, &cb_audio, &l, &mut imm);
                         BitBlt(ps.hdc, 0, 0, cw as i32, chh as i32, bb.dc, 0, 0, SRCCOPY);
                     } else {
-                        let r = paint_panels(g, bb.dc, bb.dc, &mut s, &cb_audio, &l, &mut imm, d);
+                        // 物理脏区 → 逻辑坐标交给面板分发，再把返回的逻辑外框换算回物理做 BitBlt
+                        let sc = crate::platform::ui_scale();
+                        let dl = RECT {
+                            left: (d.left as f32 / sc).floor() as i32,
+                            top: (d.top as f32 / sc).floor() as i32,
+                            right: (d.right as f32 / sc).ceil() as i32,
+                            bottom: (d.bottom as f32 / sc).ceil() as i32,
+                        };
+                        let r = paint_panels(g, bb.dc, bb.dc, &mut s, &cb_audio, &l, &mut imm, &dl);
                         if r.right > r.left && r.bottom > r.top {
-                            BitBlt(ps.hdc, r.left, r.top, r.right - r.left, r.bottom - r.top,
-                                   bb.dc, r.left, r.top, SRCCOPY);
+                            let pl = (r.left as f32 * sc).floor() as i32;
+                            let pt = (r.top as f32 * sc).floor() as i32;
+                            let pr = (r.right as f32 * sc).ceil() as i32;
+                            let pb = (r.bottom as f32 * sc).ceil() as i32;
+                            BitBlt(ps.hdc, pl, pt, pr - pl, pb - pt, bb.dc, pl, pt, SRCCOPY);
                         }
                     }
-                    GdipDeleteGraphics(g);
                 }
                 paint.end_paint(&ps);
             }
             nwg::Event::OnMouseWheel
                 if handle == canvas_handle || handle == window_handle => {
                 let d = match data { nwg::EventData::OnMouseWheel(d) => d, _ => 0 };
-                let (cw, chh) = client_size(ch);
+                let (cw, chh) = logical_size(ch);
                 let l = Layout::new(cw as f32, chh as f32);
                 let step = d as f32 / 120.0;
                 let mut s = cb_state.borrow_mut();
@@ -734,12 +805,13 @@ fn main() {
                 if s.queue_open {
                     let mut pt: POINT = unsafe { std::mem::zeroed() };
                     unsafe { GetCursorPos(&mut pt); ScreenToClient(ch, &mut pt); }
-                    if crate::ui::queue::inside(&l, pt.x as f32, pt.y as f32) {
+                    let (qx, qy) = logical_xy(pt.x, pt.y);
+                    if crate::ui::queue::inside(&l, qx, qy) {
                         let n = s.queue_view().len();
                         let max = (n as f32 * l.queue_row_h() - l.queue_list_h()).max(0.0);
                         s.wheel_queue(-step * 48.0, max);
                         drop(s);
-                        unsafe { InvalidateRect(ch, ptr::null(), 0); }
+                        unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
                         return;
                     }
                 }
@@ -747,7 +819,7 @@ fn main() {
                 if !s.immersive && s.view != View::Settings {
                     let mut pt: POINT = unsafe { std::mem::zeroed() };
                     unsafe { GetCursorPos(&mut pt); ScreenToClient(ch, &mut pt); }
-                    let (x, y) = (pt.x as f32, pt.y as f32);
+                    let (x, y) = logical_xy(pt.x, pt.y);
                     let (tx, ty, tw, th) = l.volume(true);
                     let (bx, by) = l.vol_btn_c();
                     let near_btn = ((x - bx) * (x - bx) + (y - by) * (y - by)).sqrt() < 22.0;
@@ -759,11 +831,11 @@ fn main() {
                         let v = (s.cfg.volume + step * 0.05).clamp(0.0, 1.0);
                         s.cfg.volume = v;
                         if v > 0.001 { s.vol_before_mute = v; }
-                        s.cfg.save();
+                        s.cfg.save_soon();
                         s.osd(format!("音量 {}%", (v * 100.0).round() as u32));
                         drop(s);
                         cb_audio.shared.set_volume(v);
-                        unsafe { InvalidateRect(ch, ptr::null(), 0); }
+                        unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
                         return;
                     }
                 }
@@ -771,7 +843,7 @@ fn main() {
                 s.wheel_list(-step * 64.0, max);
                 drop(s);
                 let r = l.main_panel();
-                unsafe { InvalidateRect(ch, &r, 0); }
+                unsafe { crate::render::invalidate_logical(ch, &r, 0); }
             }
             nwg::Event::OnMouseMove if handle == canvas_handle => {
                 crate::event::motion::on_move(&cb_state, &cb_audio, ch);
@@ -804,15 +876,15 @@ fn main() {
                 // 后台扫描：结果在下一帧由 `poll_scan` 应用。
                 // 行为变化：不再"拖入即播第一首"，等曲库出现后由用户点播。
                 begin_scan(&cb_state, &paths);
-                unsafe { InvalidateRect(ch, ptr::null(), 0); }
+                unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
             }
             nwg::Event::OnNotice => {
                 // 托盘 / 媒体键 / 全局热键：窗口过程只记动作，这里统一执行
                 let toggle_play = || {
                     app::toggle_play(&cb_state, &cb_audio);
-                    let (cw, chh) = client_size(ch);
+                    let (cw, chh) = logical_size(ch);
                     let l = Layout::new(cw as f32, chh as f32);
-                    unsafe { InvalidateRect(ch, &l.bar_panel(), 0); }
+                    unsafe { crate::render::invalidate_logical(ch, &l.bar_panel(), 0); }
                 };
                 let step = |forward: bool| {
                     let target = {
@@ -821,7 +893,7 @@ fn main() {
                     };
                     if let Some(t) = target {
                         play_at(&cb_state, &cb_audio, t);
-                        unsafe { InvalidateRect(ch, ptr::null(), 0); }
+                        unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
                     }
                 };
                 if let Some(hk) = crate::hotkeys::take_pending() {
@@ -840,7 +912,7 @@ fn main() {
                                          else { (cur + delta).min(total as u64 * 1000) };
                                 cb_audio.shared.seek(ms);
                                 cb_state.borrow_mut().osd(format!("{}:{:02}", ms / 60_000, (ms / 1000) % 60));
-                                unsafe { InvalidateRect(ch, ptr::null(), 0); }
+                                unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
                             }
                         }
                         5 | 6 => {
@@ -852,7 +924,7 @@ fn main() {
                             s.osd(format!("音量 {}%", (v * 100.0).round() as u32));
                             drop(s);
                             cb_audio.shared.set_volume(v);
-                            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+                            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
                         }
                         _ => {}
                     }
@@ -862,7 +934,7 @@ fn main() {
                 match act {
                     tray::ACT_SHOW => unsafe {
                         tray::restore(wh);
-                        InvalidateRect(ch, ptr::null(), 0);
+                        crate::render::invalidate_logical(ch, ptr::null(), 0);
                     },
                     tray::ACT_HIDE => {
                         // 隐藏这个动作在 frame_proc 的 WM_HIDE_TRAY 里已经做完，
@@ -887,7 +959,7 @@ fn main() {
                         // 不再有迷你窗——「关掉窗口但还能控制」这件事托盘已经负责了。
                         unsafe { ShowWindow(wh, SW_MINIMIZE); }
                         cb_state.borrow_mut().notify("系统托盘不可用，已最小化到任务栏");
-                        unsafe { InvalidateRect(ch, ptr::null(), 0); }
+                        unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
                     }
                     tray::ACT_MENU => {
                         let playing = cb_audio.shared.playing.load(Ordering::Relaxed);
@@ -895,7 +967,7 @@ fn main() {
                         match cmd {
                             tray::MENU_SHOW => unsafe {
                                 tray::restore(wh);
-                                InvalidateRect(ch, ptr::null(), 0);
+                                crate::render::invalidate_logical(ch, ptr::null(), 0);
                             },
                             tray::MENU_PLAY_PAUSE => toggle_play(),
                             tray::MENU_PREV => step(false),
@@ -922,7 +994,7 @@ fn main() {
                         s.hotkey_record = None;
                         s.notify("已取消快捷键录制");
                         drop(s);
-                        unsafe { InvalidateRect(ch, ptr::null(), 0); }
+                        unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
                         return;
                     }
                     let vk = crate::hotkeys::vk_from_on_key(raw);
@@ -937,7 +1009,7 @@ fn main() {
                         let fkey = (0x70..=0x87).contains(&vk);
                         if parts.is_empty() && !fkey {
                             cb_state.borrow_mut().notify("请加上 Ctrl / Alt / Shift 后再按");
-                            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+                            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
                             return;
                         }
                         if let Some(name) = crate::hotkeys::vk_name(vk) {
@@ -956,7 +1028,7 @@ fn main() {
                                 Err(msg) => s.notify(msg),
                             }
                             drop(s);
-                            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+                            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
                         }
                     }
                     return;
@@ -976,11 +1048,12 @@ fn main() {
                     return;
                 }
                 let (w, h) = client_size(wh);
+                let (lw, lh) = logical_size(wh);
                 unsafe {
                     SetWindowPos(ch, ptr::null_mut(), 0, 0, w as i32, h as i32,
                         SWP_NOZORDER | SWP_NOACTIVATE);
-                    edit_place(&Layout::new(w as f32, h as f32));
-                    InvalidateRect(ch, ptr::null(), 0);
+                    edit_place(&Layout::new(lw as f32, lh as f32));
+                    crate::render::invalidate_logical(ch, ptr::null(), 0);
                 }
             }
             nwg::Event::OnWindowClose if handle == window_handle => {
@@ -1011,11 +1084,19 @@ fn main() {
     // the restored window instead of keeping its construction size
     unsafe {
         if let Some(b) = start_box {
+            // 配置里保存的是逻辑像素（96 DPI 基准），还原时按当前缩放换算成物理像素
+            let sc = crate::platform::ui_scale();
             let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-            let w = b.w.clamp(720, sw.max(720));
-            let h = b.h.clamp(560, sh.max(560));
-            let x = b.x.clamp(-8, (sw - 120).max(-8));
-            let y = b.y.clamp(-8, (sh - 120).max(-8));
+            let w = (b.w as f32 * sc).round() as i32;
+            let h = (b.h as f32 * sc).round() as i32;
+            let min_w = (960.0 * sc) as i32;
+            let min_h = (640.0 * sc) as i32;
+            let w = w.clamp(min_w, sw.max(min_w));
+            let h = h.clamp(min_h, sh.max(min_h));
+            let x = (b.x as f32 * sc).round() as i32;
+            let y = (b.y as f32 * sc).round() as i32;
+            let x = x.clamp(-8, (sw - 120).max(-8));
+            let y = y.clamp(-8, (sh - 120).max(-8));
             SetWindowPos(wh, ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
         if start_max {

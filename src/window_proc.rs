@@ -2,7 +2,6 @@
 //!
 //! 它们只负责把消息翻译成"待处理事件"，不直接改业务状态——原始 wndproc 里
 //! 拿不到 `State`，所以统一写成静态量/`Mutex`，由绘制线程消费。
-use std::ptr;
 use std::sync::atomic::Ordering;
 
 use winapi::um::wingdi::{CreateSolidBrush, DeleteObject, SetBkColor, SetTextColor};
@@ -14,7 +13,7 @@ use winapi::um::winuser::{
     FillRect,
     IsZoomed, MonitorFromWindow, ScreenToClient, KillTimer, WM_ACTIVATE, WM_TIMER, WM_ERASEBKGND, WM_MOUSEMOVE,
     WM_MOUSELEAVE, WM_NCCALCSIZE, WM_NCHITTEST,
-    WM_RBUTTONDOWN, WM_SIZE, WM_COMMAND, WM_HOTKEY, WM_SETTINGCHANGE,
+    WM_RBUTTONDOWN, WM_SIZE, WM_COMMAND, WM_HOTKEY, WM_SETTINGCHANGE, WM_GETMINMAXINFO,
     WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, HTBOTTOM, HTBOTTOMLEFT,
     HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
     HTTRANSPARENT, SIZE_MINIMIZED, WA_INACTIVE, NCCALCSIZE_PARAMS, MONITORINFO,
@@ -28,6 +27,16 @@ use crate::{
     RIGHT_CLICK, EN_CHANGE_CODE, RESIZE_BAND, SEARCH_FIRE, SEARCH_TIMER,
     TOAST_FIRE, TOAST_TIMER,
 };
+
+/// `MINMAXINFO` 的本地布局（winapi 0.3 未导出该结构）。
+#[repr(C)]
+struct MinMaxInfo {
+    reserved: POINT,
+    max_size: POINT,
+    max_position: POINT,
+    min_track_size: POINT,
+    max_track_size: POINT,
+}
 
 pub(crate) unsafe extern "system" fn frame_proc(hwnd: HWND, msg: UINT, w: WPARAM, l: LPARAM) -> LRESULT {
     // 托盘 / 媒体键 / 「关闭到托盘」都先在这里截住：窗口过程拿不到 State，
@@ -48,6 +57,15 @@ pub(crate) unsafe extern "system" fn frame_proc(hwnd: HWND, msg: UINT, w: WPARAM
             let old: unsafe extern "system" fn(HWND, UINT, WPARAM, LPARAM) -> LRESULT =
                 std::mem::transmute(OLD_FRAME_PROC);
             CallWindowProcW(Some(old), hwnd, msg, w, l)
+        }
+        WM_GETMINMAXINFO => {
+            let p = l as *mut MinMaxInfo;
+            if !p.is_null() {
+                let sc = crate::platform::ui_scale();
+                (*p).min_track_size.x = (960.0 * sc).round() as i32;
+                (*p).min_track_size.y = (640.0 * sc).round() as i32;
+            }
+            0
         }
         WM_NCCALCSIZE if w != 0 => {
             let p = l as *mut NCCALCSIZE_PARAMS;
@@ -105,7 +123,9 @@ pub(crate) unsafe extern "system" fn frame_proc(hwnd: HWND, msg: UINT, w: WPARAM
                 edit_pending_store(edit_text());
                 let cv = CANVAS_HWND as HWND;
                 if !cv.is_null() {
-                    InvalidateRect(cv, ptr::null(), 0);
+                    let (w, h) = crate::render::logical_size(cv);
+                    let l = crate::layout::Layout::new(w as f32, h as f32);
+                    crate::render::invalidate_logical(cv, &l.title_panel(), 0);
                 }
                 return 0;
             }
@@ -113,7 +133,9 @@ pub(crate) unsafe extern "system" fn frame_proc(hwnd: HWND, msg: UINT, w: WPARAM
                 pl_edit_pending_store(pl_edit_text());
                 let cv = CANVAS_HWND as HWND;
                 if !cv.is_null() {
-                    InvalidateRect(cv, ptr::null(), 0);
+                    let (w, h) = crate::render::logical_size(cv);
+                    let l = crate::layout::Layout::new(w as f32, h as f32);
+                    crate::render::invalidate_logical(cv, &l.main_panel(), 0);
                 }
                 return 0;
             }
@@ -134,7 +156,10 @@ pub(crate) unsafe extern "system" fn frame_proc(hwnd: HWND, msg: UINT, w: WPARAM
             SEARCH_FIRE.store(true, Ordering::Relaxed);
             let c = CANVAS_HWND as HWND;
             if !c.is_null() {
-                InvalidateRect(c, ptr::null(), 0);
+                let (w, h) = crate::render::logical_size(c);
+                let l = crate::layout::Layout::new(w as f32, h as f32);
+                crate::render::invalidate_logical(c, &l.title_panel(), 0);
+                crate::render::invalidate_logical(c, &l.main_panel(), 0);
             }
             0
         }
@@ -143,8 +168,18 @@ pub(crate) unsafe extern "system" fn frame_proc(hwnd: HWND, msg: UINT, w: WPARAM
             TOAST_FIRE.store(true, Ordering::Relaxed);
             let c = CANVAS_HWND as HWND;
             if !c.is_null() {
-                InvalidateRect(c, ptr::null(), 0);
+                // Toast 只占底栏上方一条；按最大卡片宽度外扩阴影后局部失效。
+                let (w, h) = crate::render::logical_size(c);
+                let l = crate::layout::Layout::new(w as f32, h as f32);
+                let mut r = l.toast_card((l.w - 40.0).max(80.0), 36.0);
+                r.left -= 24; r.right += 24; r.top -= 24; r.bottom += 32;
+                crate::render::invalidate_logical(c, &r, 0);
             }
+            0
+        }
+        WM_TIMER if w == crate::CONFIG_TIMER => {
+            KillTimer(hwnd, crate::CONFIG_TIMER);
+            crate::config::Config::flush_pending();
             0
         }
         // WM_NCACTIVATE / WM_NCPAINT are deliberately forwarded to DefWindowProc

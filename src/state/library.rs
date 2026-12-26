@@ -16,6 +16,11 @@ pub(crate) fn track_matches(t: &Track, terms: &[&str]) -> bool {
     })
 }
 
+/// 分词 AND 匹配一段候选文本（小写）。歌手/专辑搜索共用这一语义。
+fn hay_matches(hay: &str, terms: &[&str]) -> bool {
+    terms.iter().all(|t| hay.contains(t.trim()))
+}
+
 impl State {
     pub(crate) fn visible_tracks(&self) -> Vec<usize> {
         if !self.search_query.trim().is_empty() {
@@ -56,9 +61,13 @@ impl State {
             return;
         }
         self.search_query = q;
+        self.search_terms = self.search_query.split_whitespace()
+            .map(|t| t.to_lowercase()).collect();
         self.rebuild_search();
         self.scroll_list = 0.0;
         self.scroll_list_t = 0.0;
+        self.hover_search_artist = None;
+        self.hover_search_album = None;
     }
 
     /// Sidebar click: restrict the library (or every list) to one folder.
@@ -75,9 +84,8 @@ impl State {
         // the queue belonged to the old set; the next shuffle rebuilds it
         self.shuffle.clear();
         self.shuffle_pos = 0;
-        // refresh_order re-queues when the set actually changed; doing it twice
-        // here would reshuffle on every switch
-        self.refresh_order();
+        // 只改当前视图与专辑筛选，不重排曲库/歌手/目录。
+        self.refresh_filtered_order();
     }
 
     /// Search always crosses folders - that is the point of it.
@@ -86,10 +94,22 @@ impl State {
         &self.search_hits
     }
 
+    /// 搜索结果里的歌手组下标（与 `artist_groups` 同下标）。
+    pub(crate) fn search_artists(&self) -> &[usize] {
+        &self.search_artist_hits
+    }
+
+    /// 搜索结果里的专辑下标（与 `albums` 同下标）。
+    pub(crate) fn search_albums(&self) -> &[usize] {
+        &self.search_album_hits
+    }
+
     fn rebuild_search(&mut self) {
         let q = self.search_query.trim().to_lowercase();
         if q.is_empty() {
             self.search_hits.clear();
+            self.search_artist_hits.clear();
+            self.search_album_hits.clear();
             return;
         }
         let terms: Vec<&str> = q.split_whitespace().collect();
@@ -100,6 +120,41 @@ impl State {
         // 缓存键：以前比较函数里每次都 to_lowercase，n log n 次分配
         v.sort_by_cached_key(|&i| tr[i].title.to_lowercase());
         self.search_hits = v;
+
+        // 歌手：匹配归一化名、拼音搜索串，以及组内曲目的原始歌手标签（含合作歌手）
+        let mut artists: Vec<usize> = (0..self.artist_groups.len())
+            .filter(|&ai| {
+                let Some(g) = self.artist_groups.get(ai) else { return false };
+                let mut hay = g.0.to_lowercase();
+                hay.push(' ');
+                hay.push_str(&crate::pinyin_search::search_text(&g.0));
+                for &ti in &g.1 {
+                    if let Some(t) = self.tracks.get(ti) {
+                        hay.push(' ');
+                        hay.push_str(&t.artist.to_lowercase());
+                    }
+                }
+                hay_matches(&hay, &terms)
+            })
+            .collect();
+        artists.sort_by_key(|&ai| self.artist_groups.get(ai).map(|g| g.0.to_lowercase()));
+        self.search_artist_hits = artists;
+
+        // 专辑：跨文件夹匹配专辑名 / 专辑歌手 / 拼音
+        let mut albums: Vec<usize> = (0..self.albums.len())
+            .filter(|&ai| {
+                let Some(a) = self.albums.get(ai) else { return false };
+                let hay = format!(
+                    "{} {} {}",
+                    a.name.to_lowercase(),
+                    a.artist.to_lowercase(),
+                    crate::pinyin_search::combined("", &a.artist, &a.name)
+                );
+                hay_matches(&hay, &terms)
+            })
+            .collect();
+        albums.sort_by_key(|&ai| self.albums.get(ai).map(|a| a.name.to_lowercase()));
+        self.search_album_hits = albums;
     }
 
     /// `!visible_tracks().is_empty()` 的零分配版本。表头「播放全部」的可点状态
@@ -122,10 +177,6 @@ impl State {
     // ------------------------------------------------------------------
 
     /// A-Z bucket of a track (by title; sort has been removed).
-    pub(crate) fn letter_of(&self, ti: usize) -> char {
-        first_letter(&self.tracks[ti].title)
-    }
-
     /// 重建列表行：排序已砍掉，列表固定按歌名平铺。
     /// `row_y` 存每行起始 y，所有滚动/命中/跳转都以它为准，不再假设行高恒定。
     pub(crate) fn rebuild_rows(&mut self) {
@@ -193,53 +244,6 @@ impl State {
             Some(Row::Track(ti)) => Some(*ti),
             _ => None,
         }
-    }
-
-    /// 该字母在列表里对应的第一行
-    pub(crate) fn row_of_letter(&self, c: char) -> Option<usize> {
-        self.rows.iter().position(|r| match r { Row::Track(ti) => self.letter_of(*ti) == c })
-    }
-
-    /// 当前滚动位置对应的字母槽位（A-Z 栏高亮用）。
-    /// 只做几何 + 数组索引，不跑拼音；绘制每帧调也没有可感知成本。
-    pub(crate) fn letter_at_scroll(&self, l: &crate::layout::Layout) -> Option<usize> {
-        if matches!(self.view, View::Queue | View::Settings) { return None; }
-        // 列表：行表已按字母排好，找到滚动位置对应的行再取该行字母
-        let max = (self.rows_h - l.list_view_h(self.view)).max(0.0);
-        let scroll = self.scroll_list.clamp(0.0, max).round();
-        let row = (scroll / l.row_h) as usize;
-        match self.rows.get(row) {
-            Some(Row::Track(ti)) => self.tracks.get(*ti)
-                .map(|_| letter_slot(self.letter_of(*ti))),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn album_letter(&self, ai: usize) -> char {
-        // 专辑可能刚被重扫删掉，`album_order` 里的旧下标不再有效
-        let Some(a) = self.albums.get(ai) else { return '#' };
-        first_letter(&a.name)
-    }
-
-    /// A-Z 栏的可用性：跟着 `order` / `album_order` 走，视图一变就重算。
-    fn rebuild_az(&mut self) {
-        let mut avail = [false; 27];
-        // 歌单页不提供 A-Z 跳转（顺序是用户自己排的，按字母跳会打乱阅读）
-        if matches!(self.view, View::Playlists | View::Playlist(_) | View::PlaylistAdd(_)
-                                | View::Settings | View::Queue) {
-            self.az = avail;
-            return;
-        }
-        if self.view == View::Albums {
-            for i in 0..self.album_order.len() {
-                avail[letter_slot(self.album_letter(self.album_order[i]))] = true;
-            }
-        } else {
-            for i in 0..self.order.len() {
-                avail[letter_slot(self.letter_of(self.order[i]))] = true;
-            }
-        }
-        self.az = avail;
     }
 
     /// 侧栏文件夹分组的只读视图。数据由 `rebuild_folders` 在 `refresh_order` 里备好，
@@ -313,8 +317,30 @@ impl State {
         self.albums.get(ai).map(|a| a.key)
     }
 
-    /// Rebuild the row order for the current view, applying the sort key.
+    /// 曲库/文件夹/筛选发生变化后的完整刷新：先重建派生分组，再生成当前视图。
     pub(crate) fn refresh_order(&mut self) {
+        self.rebuild_catalog_derived();
+        self.rebuild_view_order();
+        self.rebuild_search();
+    }
+
+    /// 曲库目录没有变化、只切换筛选或歌单内容时使用：不动专辑/歌手/目录分组。
+    pub(crate) fn refresh_filtered_order(&mut self) {
+        self.rebuild_album_order();
+        self.rebuild_view_order();
+        self.rebuild_grid_filter();
+    }
+
+    fn rebuild_catalog_derived(&mut self) {
+        self.rebuild_album_order();
+        self.rebuild_folders();
+        self.rebuild_artists();
+        self.rebuild_library_stats();
+        self.rebuild_grid_filter();
+    }
+
+    /// Rebuild the row order for the current view, applying the sort key.
+    pub(crate) fn rebuild_view_order(&mut self) {
         let mut v: Vec<usize> = match self.view {
             View::Library => match &self.folder_filter {
                 Some(dir) => (0..self.tracks.len())
@@ -363,12 +389,6 @@ impl State {
         self.order = v;
         self.rebuild_rows();
         self.hover_row = None;
-        self.rebuild_album_order();
-        self.rebuild_az();
-        self.rebuild_folders();
-        self.rebuild_artists();
-        // 曲库重扫/视图切换都会改到命中集合，这里统一重算一次
-        self.rebuild_search();
         // 队列只由「从某个列表开始播放」决定；切视图 / 改搜索都不动它
     }
 
@@ -439,7 +459,7 @@ impl State {
             // 换视图从顶部开始，和主流播放器一致；也让旧偏移不会留在新列表上
             self.scroll_list = 0.0;
             self.scroll_list_t = 0.0;
-            self.refresh_order();
+            self.rebuild_view_order();
         }
     }
 
@@ -455,7 +475,7 @@ impl State {
             self.anim_page_at = crate::anim::now_ms();
             self.scroll_list = 0.0;
             self.scroll_list_t = 0.0;
-            self.refresh_order();
+            self.rebuild_view_order();
         }
     }
 
@@ -471,7 +491,7 @@ impl State {
             self.anim_page_at = crate::anim::now_ms();
             self.scroll_list = 0.0;
             self.scroll_list_t = 0.0;
-            self.refresh_order();
+            self.rebuild_view_order();
         }
     }
 
@@ -535,7 +555,7 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::track_matches;
+    use super::{hay_matches, track_matches};
     use crate::flac::Track;
 
     fn track() -> Track {
@@ -563,5 +583,15 @@ mod tests {
         assert!(track_matches(&t, &["zjl", "daoxiang"]));
         assert!(track_matches(&t, &["周杰伦"]));
         assert!(!track_matches(&t, &["zhou", "不存在"]));
+    }
+
+    #[test]
+    fn artist_and_album_search_terms_use_and_semantics() {
+        let pinyin = crate::pinyin_search::combined("邓紫棋", "邓紫棋", "");
+        let hay = format!("邓紫棋 {pinyin}");
+        assert!(hay_matches(&hay, &["邓紫棋"]));
+        assert!(hay_matches(&hay, &["deng", "ziqi"]));
+        assert!(hay_matches(&hay, &["dzq"]));
+        assert!(!hay_matches(&hay, &["gem", "周杰伦"]));
     }
 }

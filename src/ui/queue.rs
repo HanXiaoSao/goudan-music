@@ -5,7 +5,7 @@ use winapi::shared::windef::HDC;
 
 use crate::layout::{rect_hit, Layout};
 use crate::render::gfx::{
-    clip_begin, clip_end, draw_icon, fill_round, fill_round_grad, label, text,
+    clip_begin, clip_end, draw_icon, fill_round, label, text,
     text_center_y, text_right_center_y,
 };
 use crate::state::State;
@@ -69,43 +69,23 @@ pub(crate) unsafe fn draw(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let clip = clip_begin(g, hdc, x + 4.0, top, w - 8.0, view_h);
     let first = (sc / row_h).floor() as usize;
     let count = (view_h / row_h) as usize + 2;
+    let style = RowStyle {
+        band_x: x + 6.0, band_w: w - 12.0, row_h, thumb_x: x + 16.0,
+        thumb_size: 36.0, thumb_r: 5.0, title_x: x + 62.0,
+        title_w: (w - 12.0 - 62.0 - 56.0).max(60.0), album: None,
+        dur_right: r.right as f32 - 34.0, rm_cx: r.right as f32 - 21.0,
+        page: false, drag_cx: 0.0, num_cx: 0.0, title_dy: -7.0, artist_dy: 9.0,
+        artist_fs: F_10, dur_fs: F_10,
+    };
     for k in 0..count {
         let i = first + k;
         if i >= list.len() { break; }
         let ti = list[i];
-        let Some(t) = s.tracks.get(ti) else { continue };
         let ry = top + i as f32 * row_h - sc;
         let cur = s.current == Some(ti);
         let picked = s.queue_selected == Some(i);
-        let hot = s.queue_hover == Some(i);
-        let held = s.queue_pressed == Some(i);
-        // 设计稿 `.qp-list{padding:6px}` + `.qp-item{padding:0 10px}`
-        widgets::row_bg(g, x + 6.0, ry, w - 12.0, row_h, hot, picked || cur, held);
-        if cur { widgets::playing_bar(g, x + 6.0, ry + row_h * 0.5); }
-        // 缩略图 36 r5、gap 10；标题 12/600、歌手 10/400、时长 10/400
-        let thumb_x = x + 16.0;
-        if let Some(c) = s.track_cover(ti) {
-            let ring = crate::theme::g_panel_surface(hot, picked || cur, held);
-            c.paint_on(g, thumb_x, ry + (row_h - 36.0) * 0.5, 36.0, 5.0, ring);
-        } else {
-            let (g1, g2) = crate::theme::cover_grad(ti);
-            fill_round_grad(g, thumb_x, ry + (row_h - 36.0) * 0.5, 36.0, 36.0, 5.0, g1, g2);
-        }
-        let tx = thumb_x + 36.0 + 10.0;
-        // 右侧留出时长 + 移除键的位置
-        let tw = (w - 12.0 - (tx - x) - 56.0).max(60.0);
-        label(hdc, &t.title, tx, ry + row_h * 0.5 - 7.0, tw,
-              if cur { crate::theme::c_accent() } else { c_text() }, F_SM, W_SEMI);
-        let artist = if t.artist.is_empty() { "未知艺术家" } else { t.artist.as_str() };
-        label(hdc, artist, tx, ry + row_h * 0.5 + 9.0, tw, c_mute(), F_10, W_REG);
-        let dur = format!("{}:{:02}", t.duration / 60, t.duration % 60);
-        // 时长右对齐到移除键左侧（设计稿 `.qp-item .t` 在行尾）
-        text_right_center_y(hdc, &dur, r.right as f32 - 34.0, ry + row_h * 0.5,
-                            c_mute(), F_10, W_REG);
-        if hot {
-            draw_icon(g, hdc, Icon::Close, r.right as f32 - 22.0, ry + row_h * 0.5,
-                      15.0, g_text());
-        }
+        draw_row(g, hdc, s, &style, i, ti, ry, cur, picked || cur,
+                 s.queue_hover == Some(i), s.queue_pressed == Some(i));
     }
     clip_end(g, hdc, clip);
 
@@ -115,21 +95,90 @@ pub(crate) unsafe fn draw(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     }
 }
 
+/// 小窗与整页共用的行样式。只放几何与列差异，状态和内容绘制不再各写一套。
+struct RowStyle {
+    band_x: f32,
+    band_w: f32,
+    row_h: f32,
+    thumb_x: f32,
+    thumb_size: f32,
+    thumb_r: f32,
+    title_x: f32,
+    title_w: f32,
+    album: Option<(f32, f32)>,
+    dur_right: f32,
+    rm_cx: f32,
+    page: bool,
+    drag_cx: f32,
+    num_cx: f32,
+    title_dy: f32,
+    artist_dy: f32,
+    artist_fs: i32,
+    dur_fs: i32,
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_row(g: *mut c_void, hdc: HDC, s: &State, st: &RowStyle,
+                   i: usize, ti: usize, ry: f32, cur: bool, selected: bool,
+                   hot: bool, held: bool) {
+    let Some(t) = s.tracks.get(ti) else { return };
+    widgets::row_bg(g, st.band_x, ry, st.band_w, st.row_h, hot, selected, held);
+    if cur { widgets::playing_bar(g, st.band_x, ry + st.row_h * 0.5); }
+    let cy = ry + st.row_h * 0.5;
+    if st.page {
+        draw_icon(g, hdc, Icon::Drag, st.drag_cx, cy, 14.0, g_text2());
+        if cur {
+            widgets::eq_bars(g, st.num_cx, cy, g_accent());
+        } else {
+            text_center_y(hdc, &format!("{:02}", i + 1), st.num_cx, cy,
+                          c_mute(), F_XS, W_REG);
+        }
+    }
+    let ring = if st.page {
+        crate::theme::g_row_surface(hot, cur, held)
+    } else {
+        crate::theme::g_panel_surface(hot, selected, held)
+    };
+    widgets::cover_or_gradient(g, s, ti, ti, st.thumb_x,
+        ry + (st.row_h - st.thumb_size) * 0.5, st.thumb_size, st.thumb_r, ring);
+    label(hdc, &t.title, st.title_x, cy + st.title_dy, st.title_w,
+          if cur { crate::theme::c_accent() } else { c_text() }, F_SM, W_SEMI);
+    let artist = if t.artist.is_empty() { "未知艺术家" } else { t.artist.as_str() };
+    label(hdc, artist, st.title_x, cy + st.artist_dy, st.title_w, c_mute(), st.artist_fs, W_REG);
+    if let Some((ax, aw)) = st.album {
+        if !t.album.is_empty() {
+            label(hdc, &t.album, ax, cy, aw, c_text2(), F_XS, W_REG);
+        }
+    }
+    let dur = widgets::fmt_clock(t.duration as u64);
+    text_right_center_y(hdc, &dur, st.dur_right, cy, c_mute(), st.dur_fs, W_REG);
+    if hot { draw_icon(g, hdc, Icon::Close, st.rm_cx, cy, 15.0, g_text()); }
+}
+
+/// 队列行命中：小窗与整页都先算同一行，再判断移除键。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hit_row(top: f32, row_h: f32, scroll: f32, count: usize,
+                      x: f32, y: f32, rm_cx: f32, rm_half: f32) -> Option<(usize, bool)> {
+    if count == 0 || y < top { return None; }
+    let rel = y - top + scroll;
+    if rel < 0.0 || rel >= count as f32 * row_h { return None; }
+    let i = (rel / row_h) as usize;
+    Some((i, (x - rm_cx).abs() <= rm_half))
+}
+
 /// 队列整页。
 pub(crate) unsafe fn draw_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let x = l.content_left();
     let w = l.content_w();
     let list = s.queue_display();
-    let total_secs: u32 = list.iter().filter_map(|&ti| s.tracks.get(ti)).map(|t| t.duration).sum();
-    let rest_secs: u32 = list.iter().skip(1)
-        .filter_map(|&ti| s.tracks.get(ti)).map(|t| t.duration).sum();
+    let rest_secs = s.cache.stats.queue_rest_secs;
 
     widgets::title_with_meta(hdc, x, l.queue_title_y(), "播放队列",
         &format!("{} 首 · 剩余 {} 分 {:02} 秒", list.len(), rest_secs / 60, rest_secs % 60),
         w);
     label(hdc, "当前待播列表，拖拽即可调整顺序。", x, l.queue_lead_y(), w * 0.6,
           c_mute(), F_SM, W_REG);
-    widgets::subhead(hdc, x, l.queue_sub_y(), "待播放", w * 0.5);
+    widgets::subhead(g, hdc, x, l.queue_sub_y(), "待播放", w * 0.5);
 
     // 右侧工具胶囊：清空 / 保存为歌单（与 subhead 垂直居中）
     let cb = l.queue_page_clear_btn();
@@ -146,7 +195,6 @@ pub(crate) unsafe fn draw_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) 
     let content = list.len() as f32 * row_h;
     let max = (content - view_h).max(0.0);
     let sc = s.scroll_list.clamp(0.0, max).round();
-    let _ = total_secs;
 
     if list.is_empty() {
         crate::ui::content::draw_empty_state(g, hdc, s, l, "队列是空的",
@@ -172,49 +220,21 @@ pub(crate) unsafe fn draw_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) 
     let clip = scroll::main_clip(g, hdc, l, list_top, view_h);
     let first = (sc / row_h).floor() as usize;
     let count = (view_h / row_h) as usize + 2;
+    let style = RowStyle {
+        band_x: x, band_w: w, row_h, thumb_x: qc.thumb_x, thumb_size: 38.0,
+        thumb_r: R_SM, title_x: qc.info_x, title_w: qc.info_w,
+        album: Some((qc.album_x, qc.album_w)), dur_right: qc.dur_right,
+        rm_cx: qc.rm_cx, page: true, drag_cx: qc.drag_cx, num_cx: qc.num_cx,
+        title_dy: -8.5, artist_dy: 9.5, artist_fs: F_XS, dur_fs: F_XS,
+    };
     for k in 0..count {
         let i = first + k;
         if i >= list.len() { break; }
         let ti = list[i];
-        let Some(t) = s.tracks.get(ti) else { continue };
         let ry = list_top + i as f32 * row_h - sc;
         let cur = s.current == Some(ti);
-        let hot = s.hover_row == Some(i);
-        let held = s.pressed_row == Some(i);
-        widgets::row_bg(g, x, ry, w, row_h, hot, cur, held);
-        if cur { widgets::playing_bar(g, x, ry + row_h * 0.5); }
-        let row_cy = ry + row_h * 0.5;
-        // 拖拽手柄 + 序号（当前曲显示波形图标）
-        draw_icon(g, hdc, Icon::Drag, qc.drag_cx, row_cy, 14.0, g_text2());
-        if cur {
-            draw_icon(g, hdc, Icon::Wave, qc.num_cx, row_cy, 12.0, g_accent());
-        } else {
-            text_center_y(hdc, &format!("{:02}", i + 1), qc.num_cx, row_cy,
-                          c_mute(), F_XS, W_REG);
-        }
-        // 封面 38 r6
-        if let Some(c) = s.track_cover(ti) {
-            let ring = crate::theme::g_row_surface(hot, cur, held);
-            c.paint_on(g, qc.thumb_x, ry + (row_h - 38.0) * 0.5, 38.0, R_SM, ring);
-        } else {
-            let (g1, g2) = crate::theme::cover_grad(ti);
-            fill_round_grad(g, qc.thumb_x, ry + (row_h - 38.0) * 0.5, 38.0, 38.0, R_SM, g1, g2);
-        }
-        // 歌曲 / 歌手
-        label(hdc, &t.title, qc.info_x, row_cy - 8.5, qc.info_w,
-              if cur { crate::theme::c_accent() } else { c_text() }, F_SM, W_SEMI);
-        let artist = if t.artist.is_empty() { "未知歌手" } else { t.artist.as_str() };
-        label(hdc, artist, qc.info_x, row_cy + 9.5, qc.info_w, c_mute(), F_XS, W_REG);
-        // 专辑
-        if !t.album.is_empty() {
-            label(hdc, &t.album, qc.album_x, row_cy, qc.album_w, c_text2(), F_XS, W_REG);
-        }
-        // 时长 + 移除
-        let dur = format!("{}:{:02}", t.duration / 60, t.duration % 60);
-        text_right_center_y(hdc, &dur, qc.dur_right, row_cy, c_mute(), F_XS, W_REG);
-        if hot {
-            draw_icon(g, hdc, Icon::Close, qc.rm_cx, row_cy, 15.0, g_text());
-        }
+        draw_row(g, hdc, s, &style, i, ti, ry, cur, cur,
+                 s.hover_row == Some(i), s.pressed_row == Some(i));
     }
     clip_end(g, hdc, clip);
     scroll::bar(g, l, list_top, view_h, sc, max, content, s.scroll_fade, s.scroll_hover);
@@ -227,17 +247,27 @@ pub(crate) fn hit(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -> bool {
     let r = l.queue_rect();
     let top = l.queue_list_top();
     if y >= top && y < r.bottom as f32 && x >= r.left as f32 && x <= r.right as f32 {
-        let list = s.queue_display();
-        let max = s.queue_max_scroll(l);
-        let sc = s.queue_scroll.clamp(0.0, max).round();
-        let i = ((y - top + sc) / l.queue_row_h()).floor();
-        if i >= 0.0 && (i as usize) < list.len() {
-            if x >= r.right as f32 - 34.0 && x <= r.right as f32 - 8.0 {
-                h.queue_remove = Some(i as usize);
-            } else {
-                h.queue_row = Some(i as usize);
-            }
+        let count = s.queue_display().len();
+        let sc = s.queue_scroll.clamp(0.0, s.queue_max_scroll(l)).round();
+        if let Some((i, remove)) = hit_row(top, l.queue_row_h(), sc, count,
+                x, y, r.right as f32 - 21.0, 13.0) {
+            if remove { h.queue_remove = Some(i); } else { h.queue_row = Some(i); }
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hit_row;
+
+    #[test]
+    fn queue_row_hit_matches_visible_rows_and_remove_zone() {
+        let hit = hit_row(100.0, 52.0, 10.0, 20, 300.0, 100.0 + 2.7 * 52.0 - 10.0, 400.0, 20.0);
+        assert_eq!(hit, Some((2, false)));
+        let hit = hit_row(100.0, 52.0, 10.0, 20, 400.0, 100.0 + 3.0 * 52.0 - 10.0, 400.0, 20.0);
+        assert_eq!(hit, Some((3, true)));
+        assert_eq!(hit_row(100.0, 52.0, 0.0, 2, 100.0, 300.0, 200.0, 20.0), None);
+        assert_eq!(hit_row(100.0, 52.0, 0.0, 0, 100.0, 110.0, 200.0, 20.0), None);
+    }
 }

@@ -330,11 +330,15 @@ pub(crate) fn parse_lrc(text: &str) -> Vec<LyricLine> {
             merged.push(LyricLine { t, text, sub: None });
         }
     }
-    for (t, sub) in inline_subs {
-        if let Some(line) = merged.iter_mut().find(|l| l.t == t) {
-            if line.sub.is_none() {
-                line.sub = Some(sub);
-            }
+    // 两边都按时间有序，归并一次即可；逐行 find 在长翻译歌词上是 O(L²)。
+    let mut subs = inline_subs;
+    subs.sort_by_key(|(t, _)| *t);
+    let mut j = 0usize;
+    for line in merged.iter_mut() {
+        while j < subs.len() && subs[j].0 < line.t { j += 1; }
+        if j < subs.len() && subs[j].0 == line.t {
+            if line.sub.is_none() { line.sub = Some(subs[j].1.clone()); }
+            j += 1;
         }
     }
     merged
@@ -549,6 +553,13 @@ mod tests {
         assert_eq!(l[2].sub.as_deref(), Some("English translation"));
         assert_eq!(l[3].text, "24/7");
         assert!(l[3].sub.is_none());
+    }
+
+    #[test]
+    fn malformed_lyrics_never_panic() {
+        for s in ["", "[", "[00:", "[99:99.999]", "[abc]text", "[00:01.00", "\0\u{FFFD}invalid"] {
+            let _ = parse_lrc(s);
+        }
     }
 
     #[test]

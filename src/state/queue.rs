@@ -2,6 +2,12 @@
 use super::*;
 
 impl State {
+    fn refresh_queue_rest_secs(&mut self) {
+        self.cache.queue_rev = self.cache.queue_rev.wrapping_add(1);
+        self.cache.stats.queue_rest_secs = self.queue.iter().skip(1)
+            .filter_map(|&ti| self.tracks.get(ti)).map(|t| t.duration).sum();
+    }
+
     pub(crate) fn queue_source(&self) -> Vec<usize> {
         self.visible_tracks()
     }
@@ -32,9 +38,19 @@ impl State {
         if self.shuffle.len() == n {
             let it = self.shuffle.remove(from);
             self.shuffle.insert(ins, it);
+        } else {
+            self.sync_shuffle_order();
         }
         // 行号全变了，旧的"单击选中"没有意义
         self.queue_selected = None;
+        self.refresh_queue_rest_secs();
+    }
+
+    /// 队列是唯一真相，`shuffle` 只是它的一个排列。任何增删改之后都从这里
+    /// 把仍存在的项按原相对顺序保留下来，再补上新增项；不重新洗牌，避免
+    /// 删一首歌就改变接下来整段播放顺序。
+    fn sync_shuffle_order(&mut self) {
+        sync_shuffle_order_pure(&self.queue, &mut self.shuffle, self.current, &mut self.shuffle_pos);
     }
 
     // ---- 多选 ---------------------------------------------------------
@@ -45,6 +61,7 @@ impl State {
             self.queue = vec![ti];
             self.shuffle.clear();
             self.shuffle_pos = 0;
+            self.cache.queue_rev = self.cache.queue_rev.wrapping_add(1);
             return;
         }
         if self.queue.len() < 2 && self.queue[0] == ti {
@@ -59,7 +76,39 @@ impl State {
         self.queue.retain(|&x| x != ti);
         let at = at.min(self.queue.len());
         self.queue.insert(at, ti);
+        self.sync_shuffle_order();
+        if !self.shuffle.is_empty() {
+            // 随机模式下「下一首播放」也必须真的是下一首，而不是排在洗牌末尾。
+            let at = self.shuffle_pos.min(self.shuffle.len().saturating_sub(1));
+            if let Some(p) = self.shuffle.iter().position(|&x| x == ti) {
+                let moved = self.shuffle.remove(p);
+                let at = if p <= at { at } else { at + 1 };
+                self.shuffle.insert(at.min(self.shuffle.len()), moved);
+            }
+            self.shuffle_pos = self.current
+                .and_then(|cur| self.shuffle.iter().position(|&x| x == cur))
+                .unwrap_or_else(|| self.shuffle_pos.min(self.shuffle.len() - 1));
+        }
         self.queue_selected = None;
+        self.refresh_queue_rest_secs();
+    }
+
+    /// 批量加入队列：去重、保持原顺序，最后只整理一次随机顺序。
+    /// 返回实际新增数量，调用方据此决定是否刷新与保存。
+    pub(crate) fn queue_append_unique(&mut self, items: &[usize]) -> usize {
+        let mut seen: HashSet<usize> = self.queue.iter().copied().collect();
+        let before = self.queue.len();
+        for &ti in items {
+            if seen.insert(ti) {
+                self.queue.push(ti);
+            }
+        }
+        let added = self.queue.len() - before;
+        if added > 0 {
+            self.sync_shuffle_order();
+            self.refresh_queue_rest_secs();
+        }
+        added
     }
 
     pub(crate) fn queue_max_scroll(&self, l: &Layout) -> f32 {        (self.queue_display().len() as f32 * l.queue_row_h() - l.queue_list_h()).max(0.0)
@@ -96,12 +145,10 @@ impl State {
     /// 恢复的是「停在哪里」而不是「自动开始播」——启动不该突然出声。
     pub(crate) fn restore_queue(&mut self) {
         if self.cfg.queue.is_empty() { return; }
-        let mut q: Vec<usize> = Vec::with_capacity(self.cfg.queue.len());
-        for p in &self.cfg.queue {
-            if let Some(i) = self.tracks.iter().position(|t| &t.path == p) {
-                q.push(i);
-            }
-        }
+        let q: Vec<usize> = {
+            let index = self.path_index();
+            self.cfg.queue.iter().filter_map(|p| index.get(p.as_str()).copied()).collect()
+        };
         // 路径转成下标后立刻释放：1000 首约 100KB，不该常驻
         self.cfg.queue = Vec::new();
         let ms = if self.cfg.resume_position { self.cfg.queue_ms } else { 0 };
@@ -111,6 +158,7 @@ impl State {
             return;
         }
         self.queue = q;
+        self.refresh_queue_rest_secs();
         let pos = self.cfg.queue_pos.min(self.queue.len() - 1);
         let ti = self.queue[pos];
         self.current = Some(ti);
@@ -128,15 +176,21 @@ impl State {
     pub(crate) fn queue_remove(&mut self, i: usize) {
         if i >= self.queue.len() { return; }
         self.queue.remove(i);
+        self.sync_shuffle_order();
         // 下标会整体前移，落到已删除项上的高亮必须清掉，否则会指向别的歌
         if self.queue_selected == Some(i) || self.queue_selected == Some(self.queue.len()) {
             self.queue_selected = None;
         }
         if self.queue_drag == Some(i) { self.queue_drag = None; }
+        self.refresh_queue_rest_secs();
     }
 
     pub(crate) fn queue_clear(&mut self) {
         self.queue.clear();
+        self.shuffle.clear();
+        self.shuffle_pos = 0;
+        self.cache.queue_rev = self.cache.queue_rev.wrapping_add(1);
+        self.cache.stats.queue_rest_secs = 0;
         self.queue_selected = None;
         self.queue_drag = None;
         self.queue_scroll = 0.0;
@@ -161,6 +215,7 @@ impl State {
         self.queue = v.clone();
         self.shuffle = v;
         self.shuffle_pos = 0;
+        self.refresh_queue_rest_secs();
     }
 
     /// Play-all: 用当前屏幕上的列表**整体覆盖**待播队列再从头播放。
@@ -179,6 +234,24 @@ impl State {
             self.shuffle.clear();
         }
         self.shuffle_pos = 0;
+        self.refresh_queue_rest_secs();
+        self.queue.first().copied()
+    }
+
+    /// 详情页「随机播放全部」：把当前页曲目洗牌成队列、切到随机模式并返回第一首。
+    pub(crate) fn shuffle_visible(&mut self) -> Option<usize> {
+        let v = self.visible_tracks();
+        if v.is_empty() {
+            return None;
+        }
+        let q = shuffled(v);
+        self.queue = q.clone();
+        self.shuffle = q;
+        self.shuffle_pos = 0;
+        self.play_mode = PlayMode::Shuffle;
+        self.cfg.play_mode = "shuffle".to_string();
+        self.cfg.save();
+        self.refresh_queue_rest_secs();
         self.queue.first().copied()
     }
 
@@ -226,5 +299,58 @@ impl State {
         if let Some(pos) = self.shuffle.iter().position(|&x| x == ti) {
             self.shuffle_pos = pos;
         }
+    }
+}
+
+/// 纯排列同步：保留仍存在的随机相对顺序，补入新增项，定位当前曲。
+fn sync_shuffle_order_pure(queue: &[usize], shuffle: &mut Vec<usize>,
+                           current: Option<usize>, pos: &mut usize) {
+    if shuffle.is_empty() { return; }
+    if queue.is_empty() {
+        shuffle.clear();
+        *pos = 0;
+        return;
+    }
+    let mut left: HashMap<usize, usize> = HashMap::new();
+    for &x in queue { *left.entry(x).or_insert(0) += 1; }
+    let mut next = Vec::with_capacity(queue.len());
+    for &x in shuffle.iter() {
+        if let Some(n) = left.get_mut(&x) {
+            if *n > 0 { next.push(x); *n -= 1; }
+        }
+    }
+    for &x in queue {
+        if let Some(n) = left.get_mut(&x) {
+            if *n > 0 { next.push(x); *n -= 1; }
+        }
+    }
+    *pos = current.and_then(|cur| next.iter().position(|&x| x == cur))
+        .unwrap_or_else(|| (*pos).min(next.len() - 1));
+    *shuffle = next;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sync_shuffle_order_pure;
+
+    #[test]
+    fn shuffle_keeps_relative_order_removes_deleted_and_appends_new() {
+        let mut shuffle = vec![3, 1, 4, 2];
+        let mut pos = 2;
+        sync_shuffle_order_pure(&[1, 3, 4, 5], &mut shuffle, Some(4), &mut pos);
+        assert_eq!(shuffle, vec![3, 1, 4, 5]);
+        assert_eq!(pos, 2);
+    }
+
+    #[test]
+    fn shuffle_clears_with_empty_queue_and_handles_missing_current() {
+        let mut shuffle = vec![1, 2];
+        let mut pos = 1;
+        sync_shuffle_order_pure(&[], &mut shuffle, Some(2), &mut pos);
+        assert!(shuffle.is_empty() && pos == 0);
+        let mut shuffle = vec![2, 1];
+        let mut pos = 9;
+        sync_shuffle_order_pure(&[1, 2], &mut shuffle, Some(7), &mut pos);
+        assert_eq!(pos, 1);
     }
 }

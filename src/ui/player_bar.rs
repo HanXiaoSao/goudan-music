@@ -6,8 +6,10 @@ use winapi::shared::windef::HDC;
 use crate::audio::Audio;
 use crate::layout::Layout;
 use crate::render::gfx::{
-    draw_icon, fill_round, fill_round_grad, label,
+    draw_icon, fill_round, fill_round_grad, fill_round_grad_v, label,
+    label_num_center, label_num_right,
 };
+use crate::render::elevate::{elevate, Level};
 use crate::state::{PlayMode, State};
 use crate::theme::scale::*;
 use crate::theme::{
@@ -22,16 +24,11 @@ use crate::ui::Hit;
 unsafe fn draw_bar_art(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let (cx, cy, cs) = l.bar_cover();
     if let Some(cur) = s.current {
-        if let Some(c) = s.track_cover(cur) {
-            c.paint_on(g, cx, cy, cs, 8.0, crate::theme::g_panel());
-        } else {
-            let grad = s.current
-                .and_then(|i| s.tracks.get(i))
-                .map(|t| if t.album.is_empty() { cur % 8 } else { t.album_idx })
-                .unwrap_or(0);
-            let (g1, g2) = crate::theme::cover_grad(grad);
-            fill_round_grad(g, cx, cy, cs, cs, 8.0, g1, g2);
-        }
+        let grad = s.tracks.get(cur)
+            .map(|t| if t.album.is_empty() { cur % 8 } else { t.album_idx })
+            .unwrap_or(0);
+        crate::ui::widgets::cover_or_gradient(g, s, cur, grad, cx, cy, cs, 8.0,
+                                              crate::theme::g_panel());
     } else {
         let (g1, g2) = crate::theme::cover_grad(0);
         fill_round_grad(g, cx, cy, cs, cs, 8.0, g1, g2);
@@ -55,8 +52,9 @@ unsafe fn draw_bar_art(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
 }
 
 pub(crate) unsafe fn draw_bar_chrome(g: *mut c_void, hdc: HDC, s: &State, a: &Audio, l: &Layout) {
-    // 播放栏面板底 + 顶部分割线
-    fill_round(g, l.bar_x, l.bar_y, l.bar_w, l.bar_h, 0.0, crate::theme::g_panel());
+    // 播放栏面板底（上亮下暗）+ 顶部分割线
+    fill_round_grad_v(g, l.bar_x, l.bar_y, l.bar_w, l.bar_h, 0.0,
+                      crate::theme::g_card_top(), crate::theme::g_card_bottom());
     fill_round(g, l.bar_x, l.bar_y, l.bar_w, 1.0, 0.0, g_line());
 
     draw_bar_art(g, hdc, s, l);
@@ -89,11 +87,14 @@ pub(crate) unsafe fn draw_bar_chrome(g: *mut c_void, hdc: HDC, s: &State, a: &Au
         draw_icon(g, hdc, ic, x, pcy, 17.0, if hot { g_text() } else { g_text2() });
     }
 
-    // 播放键：46px 渐变实心圆，图标 21
-    fill_round_grad(g, pcx - 23.0, pcy - 23.0, 46.0, 46.0, 23.0,
+    // 播放键：46px 渐变实心圆 + 轻微投影，按下时有 0.97 → 1.0 的回弹缩放
+    let ps = if s.pressed_btn == ids::PLAY { s.press_scale.clamp(0.9, 1.0) } else { 1.0 };
+    let pr = 23.0 * ps;
+    elevate(g, pcx - pr, pcy - pr + 4.0, pr * 2.0, pr * 2.0, pr, Level::Card);
+    fill_round_grad(g, pcx - pr, pcy - pr, pr * 2.0, pr * 2.0, pr,
                     g_accent(), crate::theme::ga(255, (0x9B, 0x6B, 0xFF)));
     draw_icon(g, hdc, if playing { Icon::Pause } else { Icon::Play },
-              pcx + if playing { 0.0 } else { 1.0 }, pcy, 21.0, g_on_accent());
+              pcx + if playing { 0.0 } else { 1.0 }, pcy, 21.0 * ps, g_on_accent());
 
     // 进度条（播放钮下方）
     let total = s.current.and_then(|i| s.tracks.get(i)).map(|t| t.duration).unwrap_or(0);
@@ -111,18 +112,16 @@ pub(crate) unsafe fn draw_bar_chrome(g: *mut c_void, hdc: HDC, s: &State, a: &Au
         fill_round(g, px, ty, fw, trk, trk * 0.5, g_text());
         if s.hover_prog || s.dragging_progress() {
             let cx = px + pw * pct;
-            let r = 4.5;
+            let r = if s.dragging_progress() { 5.5 } else { 5.0 };
             fill_round(g, cx - r, ty + trk * 0.5 - r, r * 2.0, r * 2.0, r, g_text());
         }
     }
     // 时间码（进度条两端，各占 34 宽：左侧右对齐、右侧左对齐，设计稿 `.pg-line span`）
     let (left_x, right_cx) = l.progress_time_x();
     let fy = ty + trk * 0.5;
-    crate::render::gfx::text_right_center_y(hdc, &fmt_time(elapsed), left_x, fy,
-                                            c_mute(), F_10, W_REG);
-    // 右侧时间：设计稿 span 宽 34、文字左对齐，居中锚点 = 轨道尾 + 12 + 17
-    crate::render::gfx::text_center_y(hdc, &fmt_time(total), right_cx, fy,
-                                      c_mute(), F_10, W_REG);
+    label_num_right(hdc, &fmt_time(elapsed), left_x, fy, c_mute(), F_10, W_REG);
+    // 右侧时间：等宽数字居中，避免走动时数字宽度变化
+    label_num_center(hdc, &fmt_time(total), right_cx, fy, c_mute(), F_10, W_REG);
 
     // 右区：音量 + 队列 + 展开
     let muted = a.shared.get_volume() <= 0.001;
@@ -144,12 +143,12 @@ pub(crate) unsafe fn draw_bar_chrome(g: *mut c_void, hdc: HDC, s: &State, a: &Au
     }
 }
 
-fn fmt_time(secs: u32) -> String {
-    format!("{}:{:02}", secs / 60, secs % 60)
+fn fmt_time(secs: u32) -> crate::ui::widgets::ClockBuf {
+    crate::ui::widgets::fmt_clock(secs as u64)
 }
 
 /// 音量横向轨。
-pub(crate) unsafe fn draw_vol_live(g: *mut c_void, _s: &State, a: &Audio, l: &Layout) {
+pub(crate) unsafe fn draw_vol_live(g: *mut c_void, s: &State, a: &Audio, l: &Layout) {
     let (tx, ty, tw, tht) = l.volume(true);
     if tw <= 1.0 { return; }
     let vol = a.shared.get_volume().clamp(0.0, 1.0);
@@ -161,7 +160,8 @@ pub(crate) unsafe fn draw_vol_live(g: *mut c_void, _s: &State, a: &Audio, l: &La
         fill_round(g, tx, ty, filled, tht, r, g_text2());
     }
     let kx = tx + filled;
-    fill_round(g, kx - 4.5, ty + r - 4.5, 9.0, 9.0, 4.5, g_text());
+    let kr = if s.dragging_volume() || s.hover_btn == ids::VOL_TRACK { 5.5 } else { 4.5 };
+    fill_round(g, kx - kr, ty + r - kr, kr * 2.0, kr * 2.0, kr, g_text());
 }
 
 pub(crate) fn hit_artwork(_s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) {

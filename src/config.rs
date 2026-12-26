@@ -48,6 +48,16 @@ pub struct PlayStat {
     pub count: u32,
 }
 
+static PENDING_SAVE: std::sync::Mutex<Option<Config>> = std::sync::Mutex::new(None);
+
+/// 原子写：临时文件写成功再替换正式文件；失败时不破坏旧文件并清理临时文件。
+fn write_atomic(dir: &std::path::Path, path: &std::path::Path, body: &str) -> bool {
+    let tmp = dir.join("config.json.tmp");
+    let ok = fs::write(&tmp, body.as_bytes()).is_ok() && fs::rename(&tmp, path).is_ok();
+    if !ok { let _ = fs::remove_file(&tmp); }
+    ok
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub dark: bool,
@@ -92,8 +102,6 @@ pub struct Config {
     pub scan_notify: bool,
     /// 显示专辑封面（列表/网格/底栏/沉浸）
     pub show_covers: bool,
-    /// 显示 A-Z 索引栏
-    pub show_az: bool,
     /// 界面密度：0 紧凑 / 1 标准 / 2 宽松
     pub density: u8,
     /// Win11 系统圆角
@@ -146,7 +154,6 @@ impl Default for Config {
             scan_recursive: true,
             scan_notify: true,
             show_covers: true,
-            show_az: true,
             density: 1,
             window_rounded: true,
             resume_position: true,
@@ -185,10 +192,13 @@ impl Config {
     }
 
     pub fn load() -> Config {
-        let mut c = Config::default();
-        let Ok(text) = fs::read_to_string(Self::path()) else { return c };
+        let Ok(text) = fs::read_to_string(Self::path()) else { return Config::default() };
         // a BOM would make the first byte unmatchable; editors like to add one
-        let text = text.trim_start_matches('\u{feff}');
+        Self::from_text(text.trim_start_matches('\u{feff}'))
+    }
+
+    fn from_text(text: &str) -> Config {
+        let mut c = Config::default();
         let Some(root) = parse(text) else { return c };
 
         if let Some(v) = root.get("dark").and_then(J::as_bool) {
@@ -218,13 +228,12 @@ impl Config {
         if let Some(v) = root.get("lyrics_display").and_then(J::as_f64) {
             c.lyrics_display = (v as u8).min(2);
         }
-        let bools: [(&str, &mut bool); 10] = [
+        let bools: [(&str, &mut bool); 9] = [
             ("theme_follow", &mut c.theme_follow),
             ("auto_scan", &mut c.auto_scan),
             ("scan_recursive", &mut c.scan_recursive),
             ("scan_notify", &mut c.scan_notify),
             ("show_covers", &mut c.show_covers),
-            ("show_az", &mut c.show_az),
             ("window_rounded", &mut c.window_rounded),
             ("resume_position", &mut c.resume_position),
             ("auto_next", &mut c.auto_next),
@@ -293,7 +302,8 @@ impl Config {
             c.folders = list.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
         }
         if let Some(list) = root.get("queue").and_then(J::as_arr) {
-            c.queue = list.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+            c.queue = list.iter().filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .take(100_000).collect();
         }
         if let Some(v) = root.get("queue_pos").and_then(J::as_f64) {
             c.queue_pos = v.max(0.0) as usize;
@@ -306,39 +316,54 @@ impl Config {
                 let path = p.get("path").and_then(J::as_str)?.to_string();
                 let count = p.get("count").and_then(J::as_f64).unwrap_or(0.0).max(0.0) as u32;
                 Some(PlayStat { path, count })
-            }).collect();
+            }).take(50).collect();
         }
         if let Some(list) = root.get("playlists").and_then(J::as_arr) {
             c.playlists = list.iter().enumerate().filter_map(|(idx, p)| {
                 let name = p.get("name").and_then(J::as_str)?.to_string();
                 let tracks = p.get("tracks").and_then(J::as_arr)
-                    .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .take(10_000).collect())
                     .unwrap_or_default();
                 let tone = p.get("tone").and_then(J::as_f64)
                     .map(|v| (v as u8).min(4))
                     .unwrap_or((idx % 5) as u8);
                 Some(Playlist { name, tracks, tone })
-            }).collect();
+            }).take(256).collect();
         }
         c
+    }
+
+    /// 高频设置（音量、播放模式等）：合并为一次落盘，窗口过程 180ms 后强制刷新。
+    pub fn save_soon(&self) {
+        if let Ok(mut p) = PENDING_SAVE.lock() {
+            *p = Some(self.clone());
+        }
+        let h = crate::l_hwnd();
+        if !h.is_null() {
+            unsafe { winapi::um::winuser::SetTimer(h, crate::CONFIG_TIMER, 180, None); }
+        }
+    }
+
+    pub fn flush_pending() {
+        let pending = PENDING_SAVE.lock().ok().and_then(|mut p| p.take());
+        if let Some(cfg) = pending {
+            let _ = cfg.save();
+        }
     }
 
     /// 写入成功返回 true。**任何失败都保留旧文件**：以前失败后直接
     /// `fs::write(&path, ...)` 覆盖正式配置，写到一半失败就会截断歌单/队列。
     pub fn save(&self) -> bool {
+        // 直接保存代表当前状态：丢弃更旧的延迟快照，避免定时器稍后把它覆盖回去。
+        if let Ok(mut p) = PENDING_SAVE.lock() { *p = None; }
         let dir = Self::dir();
         if fs::create_dir_all(&dir).is_err() {
             return false;
         }
         let body = self.to_json();
-        let path = Self::path();
-        let tmp = dir.join("config.json.tmp");
-        // write-then-rename so a crash mid-write cannot truncate the old file
-        let ok = fs::write(&tmp, body.as_bytes()).is_ok() && fs::rename(&tmp, &path).is_ok();
-        if !ok {
-            // 失败时清掉半成品；绝不回退到"直接覆盖正式文件"
-            let _ = fs::remove_file(&tmp);
-        }
+        let ok = write_atomic(&dir, &Self::path(), &body);
+        if !ok { crate::log::error("配置写入失败：已保留旧配置文件"); }
         ok
     }
 
@@ -418,7 +443,6 @@ impl Config {
         s.push_str(&format!("  \"scan_recursive\": {},\n", self.scan_recursive));
         s.push_str(&format!("  \"scan_notify\": {},\n", self.scan_notify));
         s.push_str(&format!("  \"show_covers\": {},\n", self.show_covers));
-        s.push_str(&format!("  \"show_az\": {},\n", self.show_az));
         s.push_str(&format!("  \"density\": {},\n", self.density));
         s.push_str(&format!("  \"window_rounded\": {},\n", self.window_rounded));
         s.push_str(&format!("  \"resume_position\": {},\n", self.resume_position));
@@ -726,6 +750,53 @@ mod tests {
 
     fn field<'a>(root: &'a J, key: &str) -> Option<&'a J> {
         root.get(key)
+    }
+
+    #[test]
+    fn malformed_or_truncated_json_never_panics() {
+        let mut c = Config::default();
+        c.folders.push("C:/音乐".into());
+        c.playlists.push(Playlist {
+            name: "歌单".into(), tracks: vec!["C:/a.flac".into()], tone: 1,
+        });
+        let text = c.to_json();
+        for (i, _) in text.char_indices() {
+            let _ = Config::from_text(&text[..i]);
+        }
+        for bad in ["", "{", "{\"queue\":", "{\"playlists\":[{", "{\"a\":\"\\u"] {
+            let _ = Config::from_text(bad);
+        }
+    }
+
+    #[test]
+    fn atomic_write_replaces_file_and_cleans_temp_on_failure() {
+        let dir = std::env::temp_dir().join(format!("rp_cfg_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.json");
+        assert!(write_atomic(&dir, &file, "old"));
+        assert!(write_atomic(&dir, &file, "new"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+        let blocked = dir.join("blocked");
+        fs::create_dir_all(&blocked).unwrap();
+        assert!(!write_atomic(&dir, &blocked, "x"));
+        assert!(!dir.join("config.json.tmp").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oversized_lists_are_capped_on_load() {
+        let queue = vec!["\"q\""; 100_005].join(",");
+        let plays = vec!["{\"path\":\"p\",\"count\":1}"; 60].join(",");
+        let tracks = vec!["\"t\""; 10_005].join(",");
+        let lists = vec![format!("{{\"name\":\"n\",\"tracks\":[{tracks}]}}"); 260].join(",");
+        let text = format!(
+            "{{\"queue\":[{queue}],\"plays\":[{plays}],\"playlists\":[{lists}]}}");
+        let c = Config::from_text(&text);
+        assert_eq!(c.queue.len(), 100_000);
+        assert_eq!(c.plays.len(), 50);
+        assert_eq!(c.playlists.len(), 256);
+        assert_eq!(c.playlists[0].tracks.len(), 10_000);
     }
 
     #[test]

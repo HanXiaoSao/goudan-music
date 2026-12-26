@@ -7,9 +7,10 @@ use winapi::shared::windef::HDC;
 
 use crate::layout::{Layout, COL_DUR, COL_GAP, COL_IDX, COL_PAD, THEAD_H, card_row_h, list_row_h};
 use crate::render::gfx::{
-    clip_end, draw_icon, fill_round, fill_round_grad, label, label_top, text,
+    clip_end, draw_icon, fill_round, fill_round_grad, fill_round_grad_v, label, label_top, text,
     text_center_y, text_w,
 };
+use crate::render::elevate::{elevate, Level};
 use crate::state::State;
 use crate::theme::scale::*;
 use crate::theme::{
@@ -29,18 +30,18 @@ pub(crate) unsafe fn draw_table_header_g(g: *mut c_void, hdc: HDC, top: f32,
     let line_r = right + COL_PAD;
     crate::render::gfx::fill_round(g, line_l, top + THEAD_H - 1.0,
                                    line_r - line_l, 1.0, 0.0, crate::theme::g_line());
-    let hash_w = crate::render::gfx::text_w(hdc, "#", F_10, W_MED) as f32;
+    let hash_w = crate::render::gfx::text_w(hdc, "#", F_XS, W_MED) as f32;
     // 序号列中心与行序号共用同一个式子（tx 就是封面列起点）
     text_center_y(hdc, "#", tx - COL_GAP - COL_IDX * 0.5 - hash_w * 0.5, cy,
-                  c_mute(), F_10, W_MED);
+                  c_mute(), F_XS, W_MED);
     // 表头与行同 grid：`歌曲` 对齐到 2fr 列起点（行内封面也在该点），
     // 不跟到歌名起点，否则表头会比行内容右移 44px。
-    label(hdc, "歌曲", tx, cy, ax - tx - COL_GAP, c_mute(), F_10, W_MED);
-    label(hdc, "歌手", ax, cy, alx - ax - COL_GAP, c_mute(), F_10, W_MED);
+    label(hdc, "歌曲", tx, cy, ax - tx - COL_GAP, c_mute(), F_XS, W_SEMI);
+    label(hdc, "歌手", ax, cy, alx - ax - COL_GAP, c_mute(), F_XS, W_SEMI);
     label(hdc, "专辑", alx, cy,
           right - COL_DUR - COL_GAP - alx,
-          c_mute(), F_10, W_MED);
-    crate::render::gfx::text_right_center_y(hdc, "时长", right, cy, c_mute(), F_10, W_MED);
+          c_mute(), F_XS, W_SEMI);
+    crate::render::gfx::text_right_center_y(hdc, "时长", right, cy, c_mute(), F_XS, W_SEMI);
 }
 
 /// 歌曲行批量绘制（唯一实现）：`top` 是第一行在屏幕上的 y（已扣滚动）。
@@ -77,6 +78,7 @@ pub(crate) unsafe fn draw_song_rows(
             icon: if can_remove { RowIcon::Remove } else { RowIcon::None },
             index: i as u32 + 1,
             cover: s.track_cover(ti).map(|c| (c.img, c.px)),
+            highlight: None,
         });
     }
     clip_end(g, hdc, clip);
@@ -143,19 +145,6 @@ fn hello_title() -> String {
     else { format!("晚上好，{}", name.trim()) }
 }
 
-/// 时长文本：与设计师稿一致（「58 分钟」「1 小时 07 分」）
-fn dur_span(secs: u32) -> String {
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
-    if h > 0 {
-        format!("{h} 小时 {m:02} 分")
-    } else if m > 0 {
-        format!("{m} 分钟")
-    } else {
-        format!("{} 秒", secs % 60)
-    }
-}
-
 /// 列表态悬停时缩略图上的深色播放遮罩（设计稿 `.list-item .thumb .play-badge`）
 unsafe fn thumb_hover_overlay(g: *mut c_void, hdc: HDC, x: f32, cy: f32, size: f32, radius: f32) {
     fill_round(g, x, cy - size * 0.5, size, size, radius, ga(107, (0, 0, 0)));
@@ -190,6 +179,10 @@ pub(crate) unsafe fn draw_home(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) 
     let hy = hg.y;
     let (c1, c2) = (th().accent, th().accent2);
     fill_round_grad(g, hg.x, hy, hg.w, hg.h, R_XL, ga(255, c1), ga(255, c2));
+    // 顶部微亮 + 底部压暗：同色系渐变也能有体积感
+    fill_round_grad_v(g, hg.x, hy, hg.w, hg.h, R_XL,
+                      ga(26, (255, 255, 255)), ga(0, (255, 255, 255)));
+    fill_round_grad_v(g, hg.x, hy, hg.w, hg.h, R_XL, ga(0, (0, 0, 0)), ga(40, (0, 0, 0)));
 
     let (cur_title, cur_artist, cur_album) = s.current.and_then(|i| s.tracks.get(i))
         .map(|t| (t.title.clone(),
@@ -229,14 +222,15 @@ pub(crate) unsafe fn draw_home(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) 
                     s.hover_btn == crate::ui::ids::HERO_ALBUM,
                     s.pressed_btn == crate::ui::ids::HERO_ALBUM);
 
-    // 封面（右侧，设计稿 `transform:rotate(4deg)`）
+    // 封面（右侧，设计稿 `transform:rotate(4deg)`）：先铺一层柔和阴影再画旋转封面
     let (cx, cy, cs) = (hg.cover_x, hg.cover_y, hg.cover);
+    elevate(g, cx + 2.0, cy + 6.0, cs, cs, 12.0, Level::Raised);
     let cover_img = current_cover(s).map(|c| (c.img, c.px));
     crate::render::gfx::draw_cover_rotated(
         g, cover_img.map(|(i, _)| i), cover_img.map(|(_, p)| p).unwrap_or(0),
         cx, cy, cs, 10.0, 4.0,
         crate::theme::cover_grad(s.current.unwrap_or(0)),
-        crate::theme::argb(255, 11, 12, 17),
+        crate::theme::argb(30, 0, 0, 0),
     );
 
     // ---- 全部歌曲 ---------------------------------------------------------
@@ -285,7 +279,7 @@ unsafe fn draw_grid_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout, artist
                else { "按专辑整理你的收藏，点封面即可播放。" };
     label(hdc, lead, x, l.grid_lead_y(), w, c_mute(), F_SM, W_REG);
 
-    widgets::subhead(hdc, x, l.grid_sub_y(),
+    widgets::subhead(g, hdc, x, l.grid_sub_y(),
                      if artists { "全部歌手" } else { "全部专辑" }, w);
     let (gi, li, ids_pair) = if artists {
         (Icon::Grid, Icon::List, (crate::ui::ids::ARTIST_GRID, crate::ui::ids::ARTIST_LIST))
@@ -327,6 +321,7 @@ unsafe fn draw_grid_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout, artist
             if y > area_top + view_h { break; }
             if y + cell_h < area_top { continue; }
             if s.hover_card == Some(target) {
+                elevate(g, cx, y + 4.0, wcell, cell_h, R_LG, Level::Card);
                 widgets::row_bg(g, cx, y, wcell, cell_h, true, false, false);
             }
             if artists {
@@ -349,11 +344,8 @@ unsafe fn draw_grid_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout, artist
                 // 名字 13/600（居中，设计稿 `text-align:center`）
                 label_center(hdc, &name, cx + wcell * 0.5, avy + ava + 12.0 + 9.0,
                              wcell - 8.0, c_text(), F_MD, W_SEMI);
-                let secs: u32 = s.artist_groups.get(target)
-                    .map(|g| g.1.iter().filter_map(|&ti| s.tracks.get(ti))
-                        .map(|t| t.duration).sum())
-                    .unwrap_or(0);
-                label_center(hdc, &format!("{samples} 首 · {}", dur_span(secs)),
+                let secs = s.cache.stats.artist_secs.get(target).copied().unwrap_or(0);
+                label_center(hdc, &format!("{samples} 首 · {}", widgets::fmt_span(secs, widgets::SpanStyle::Home)),
                              cx + wcell * 0.5,
                              avy + ava + 12.0 + 18.0 + 4.0 + 7.0,
                              wcell - 8.0, c_mute(), F_XS, W_REG);
@@ -396,11 +388,9 @@ unsafe fn draw_grid_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout, artist
             let cy = y + rh * 0.5;
             let (name, sub) = if artists {
                 let name = s.artist_groups.get(target).map(|g| g.0.clone()).unwrap_or_default();
-                let idxs = s.artist_groups.get(target).map(|g| g.1.clone()).unwrap_or_default();
-                let n = idxs.len();
-                let secs: u32 = idxs.iter().filter_map(|&ti| s.tracks.get(ti))
-                    .map(|t| t.duration).sum();
-                (name, format!("{n} 首 · {}", dur_span(secs)))
+                let n = s.artist_groups.get(target).map(|g| g.1.len()).unwrap_or(0);
+                let secs = s.cache.stats.artist_secs.get(target).copied().unwrap_or(0);
+                (name, format!("{n} 首 · {}", widgets::fmt_span(secs, widgets::SpanStyle::Home)))
             } else {
                 let key = target;
                 let (name, artist) = s.albums.get(key)
@@ -454,16 +444,16 @@ unsafe fn draw_grid_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout, artist
 
 /// 歌手详情页
 pub(crate) unsafe fn draw_artist_detail(g: *mut c_void, hdc: HDC, s: &State, l: &Layout, ai: usize) {
-    let Some((name, idxs)) = s.artist_groups.get(ai).cloned() else { return };
-    let secs: u32 = idxs.iter().filter_map(|&ti| s.tracks.get(ti)).map(|t| t.duration).sum();
-    let stat = format!("{} 首 · {} · 本地音乐", idxs.len(), dur_span(secs));
+    let Some((name, idxs)) = s.artist_groups.get(ai) else { return };
+    let secs = s.cache.stats.artist_secs.get(ai).copied().unwrap_or(0);
+    let stat = format!("{} 首 · {} · 本地音乐", idxs.len(), widgets::fmt_span(secs, widgets::SpanStyle::Home));
     let cover = s.artist_cover_key(ai).and_then(|k| s.cache.covers.get(&k));
-    draw_detail_page(g, hdc, s, l, &name, "歌手", &stat, true, cover, None, ai);
+    draw_detail_page(g, hdc, s, l, name, "歌手", &stat, true, cover, None, ai);
 }
 
 /// 专辑详情页
 pub(crate) unsafe fn draw_album_detail(g: *mut c_void, hdc: HDC, s: &State, l: &Layout, ai: usize) {
-    let Some(a) = s.albums.get(ai).cloned() else { return };
+    let Some(a) = s.albums.get(ai) else { return };
     let stat = format!("{} · 本地音乐", a.artist);
     let cover = s.cache.covers.get(&a.key);
     draw_detail_page(g, hdc, s, l, &a.name, "专辑", &stat, false, cover, Some(a.key), ai);
@@ -486,15 +476,16 @@ unsafe fn draw_detail_page(
     let gi = if round { grad } else { grad.wrapping_add(2) };
     let (b1, b2) = crate::theme::cover_grad(gi);
     fill_round_grad(g, x, hy, w, hh, R_2XL, b1, b2);
+    fill_round_grad_v(g, x, hy, w, hh, R_2XL, ga(22, (255, 255, 255)), ga(0, (255, 255, 255)));
     // 底部压暗：设计稿 `linear-gradient(0deg,rgba(0,0,0,.55),rgba(0,0,0,.05))`。
     // 整块铺在 Banner 上做竖向渐变，不能只盖下半段——那会留一条硬横线。
     crate::render::gfx::fill_round_grad_v(g, x, hy, w, hh, R_2XL,
                                           ga(13, (0, 0, 0)), ga(140, (0, 0, 0)));
 
-    // 封面
+    // 封面（Banner 上用极淡暗线收边，不再是一圈厚黑边）
     let (cvx, cvy, cs) = l.detail_cover();
     if let Some(c) = cover {
-        let ring = crate::theme::argb(255, 11, 12, 17);
+        let ring = crate::theme::argb(36, 0, 0, 0);
         c.paint_on(g, cvx, cvy, cs, if round { cs * 0.5 } else { R_LG }, ring);
     } else if round {
         let (g1, g2) = crate::theme::cover_grad(gi);
@@ -520,13 +511,17 @@ unsafe fn draw_detail_page(
     widgets::button(g, hdc, l.detail_btn(0), widgets::ButtonKind::Light, "播放全部",
                     Some(Icon::Play), s.hover_btn == crate::ui::ids::PLAY_ALL,
                     s.pressed_btn == crate::ui::ids::PLAY_ALL);
-    // 设计稿第二个动作：「加入歌单」（图上幽灵按钮）
-    widgets::button(g, hdc, l.detail_btn(1), widgets::ButtonKind::Ghost, "加入歌单",
+    // 第二个动作：随机播放全部（把整组曲目洗牌进队列并切到随机模式）
+    widgets::button(g, hdc, l.detail_btn(1), widgets::ButtonKind::Ghost, "随机播放全部",
+                    Some(Icon::Shuffle), s.hover_btn == crate::ui::ids::DETAIL_SHUFFLE,
+                    s.pressed_btn == crate::ui::ids::DETAIL_SHUFFLE);
+    // 第三个动作：整组加入歌单（与右键「加入歌单」同一套歌单选择弹层）
+    widgets::button(g, hdc, l.detail_btn(2), widgets::ButtonKind::Ghost, "整组加入歌单",
                     Some(Icon::Plus), s.hover_btn == crate::ui::ids::DETAIL_ADD_PL,
                     s.pressed_btn == crate::ui::ids::DETAIL_ADD_PL);
 
     // 曲目表（歌手详情「热门歌曲」/ 专辑详情「专辑曲目」）
-    widgets::subhead(hdc, x, l.detail_section_cy(),
+    widgets::subhead(g, hdc, x, l.detail_section_cy(),
                      if round { "热门歌曲" } else { "专辑曲目" }, w);
     let table_top = l.detail_table_top();
     let list_top = l.detail_list_top();

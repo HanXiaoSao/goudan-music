@@ -16,6 +16,16 @@
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
+/// 动画脏区：绘制线程在推进动画后给出，ticker 只失效真正变化的区域。
+pub(crate) const DIRTY_MAIN: u8 = 1;
+pub(crate) const DIRTY_SIDE: u8 = 2;
+pub(crate) const DIRTY_BAR: u8 = 4;
+pub(crate) const DIRTY_TITLE: u8 = 8;
+pub(crate) const DIRTY_QUEUE: u8 = 16;
+pub(crate) const DIRTY_IMM: u8 = 32;
+/// 仅主区右侧滚动条窄带（淡出/延迟隐藏），不必重画整块主面板。
+pub(crate) const DIRTY_SCROLL: u8 = 64;
+
 /// 这一帧该以多快重绘。`None` = 没有东西会变，可以一直睡。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Frame {

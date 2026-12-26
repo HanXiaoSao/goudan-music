@@ -32,12 +32,14 @@ pub(crate) struct Hit {
     pub(crate) card_play: Option<usize>,
     /// row index whose heart was clicked
     pub(crate) heart: Option<usize>,
+    /// 搜索结果里点中的歌手下标（artist_groups）
+    pub(crate) search_artist: Option<usize>,
+    /// 搜索结果里点中的专辑下标（s.albums）
+    pub(crate) search_album: Option<usize>,
     /// settings row whose remove button was clicked
     pub(crate) folder: Option<usize>,
     /// sidebar folder row that was clicked
     pub(crate) nav_folder: Option<usize>,
-    /// A-Z rail slot under the cursor
-    pub(crate) letter: Option<usize>,
     /// 播放队列弹窗里点中的行（队列槽位下标）
     pub(crate) queue_row: Option<usize>,
     /// 队列里哪一行的「移除」被点中（弹窗与独立页共用）
@@ -53,8 +55,8 @@ pub(crate) struct Hit {
 /// 搜索结果 / 设置页 / A-Z 则是互斥的提前返回。改成“按矩形互斥派发”会改变语义。
 pub(crate) fn hit_test(s: &State, l: &Layout, x: f32, y: f32) -> Hit {
     let mut h = Hit { nav: 0, row: None, pl_item: None, card_idx: None, card_play: None,
-                     heart: None, folder: None,
-                     nav_folder: None, letter: None, queue_row: None, queue_remove: None, btn: 0,
+                     heart: None, search_artist: None, search_album: None, folder: None,
+                     nav_folder: None, queue_row: None, queue_remove: None, btn: 0,
                      prog: None };
     // 关闭确认框是模态覆盖层：最先问它，点哪儿都不会穿透到底下控件
     if confirm::hit(s, l, x, y, &mut h) { return h; }
@@ -116,7 +118,6 @@ pub(crate) fn hit_test(s: &State, l: &Layout, x: f32, y: f32) -> Hit {
     if content::hit_mode(s, l, x, y, &mut h) { return h; }
     if content::hit_search(s, l, x, y, &mut h) { return h; }
     if content::hit_settings(s, l, x, y, &mut h) { return h; }
-    if content::hit_az(s, l, x, y, &mut h) { return h; }
     // 多选浮动条浮在列表之上：先问它，避免点条子穿透到下面的行
     if selbar::hit(s, l, x, y, &mut h) { return h; }
     content::hit_locate(s, l, x, y, &mut h);

@@ -65,6 +65,26 @@ impl Entry {
         }
     }
 
+    /// 启动消费缓存时移动字符串，避免加载峰值同时保留两份标签。
+    #[cfg(test)]
+    pub(crate) fn into_track(self, path: String) -> Track {
+        Track {
+            path,
+            title: self.title,
+            artist: self.artist,
+            album: self.album,
+            duration: self.duration,
+            cover_offset: self.cover_offset,
+            cover_len: self.cover_len,
+            gain: self.gain,
+            rate: self.rate,
+            bits: self.bits,
+            album_idx: 0,
+            py: self.py,
+            size: self.size,
+        }
+    }
+
     /// 直接把缓存还原成 Track；`album_idx` 由 `rebuild_albums` 稍后填。
     pub(crate) fn to_track(&self, path: &str) -> Track {
         Track {
@@ -102,6 +122,8 @@ fn read_str<R: Read>(r: &mut R) -> Option<String> {
 }
 
 /// 读缓存。任何损坏（截断、魔数不符）都只丢弃剩余部分，不影响启动。
+pub(crate) type CacheMap = HashMap<String, Entry>;
+
 pub(crate) fn load() -> HashMap<String, Entry> {
     let mut map = HashMap::new();
     let Ok(f) = File::open(path()) else { return map };
@@ -168,5 +190,23 @@ pub(crate) fn save(map: &HashMap<String, Entry>, keep: &HashSet<String>) {
     } else {
         drop(w);
         let _ = fs::remove_file(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Entry;
+
+    #[test]
+    fn into_track_moves_all_fields() {
+        let e = Entry {
+            size: 123, mtime: 456, duration: 7, cover_offset: 9, cover_len: 10,
+            gain: -1.5, rate: 48000, bits: 24,
+            title: "标题".into(), artist: "歌手".into(), album: "专辑".into(), py: "bt".into(),
+        };
+        let t = e.into_track("C:/a.flac".into());
+        assert_eq!((t.path.as_str(), t.title.as_str(), t.artist.as_str()), ("C:/a.flac", "标题", "歌手"));
+        assert_eq!((t.duration, t.cover_offset, t.cover_len, t.rate, t.bits), (7, 9, 10, 48000, 24));
+        assert_eq!(t.py, "bt");
     }
 }

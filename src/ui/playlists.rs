@@ -16,20 +16,6 @@ use crate::theme::{
 use crate::ui::ids;
 use crate::ui::{scroll, widgets};
 
-/// 总时长：秒 → 「N 小时 M 分」/「M 分 S 秒」
-fn fmt_span(secs: u32) -> String {
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
-    let s = secs % 60;
-    if h > 0 {
-        format!("{h} 小时 {m} 分")
-    } else if m > 0 {
-        format!("{m} 分 {s} 秒")
-    } else {
-        format!("{s} 秒")
-    }
-}
-
 /// 歌单总览页。
 pub(crate) unsafe fn draw_playlists(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let x = l.content_left();
@@ -116,10 +102,10 @@ pub(crate) unsafe fn draw_playlist_detail(g: *mut c_void, hdc: HDC, s: &State, l
         let filtering = !s.pl_filter.trim().is_empty();
         let stat = if filtering {
             format!("筛选 {} / {} 首 · 总时长 {}", s.order.len(), total,
-                    fmt_span(s.playlist_visible_secs()))
+                    widgets::fmt_span(s.playlist_visible_secs(), widgets::SpanStyle::Detailed))
         } else {
             format!("{} 首 · 总时长 {}", s.order.len(),
-                    fmt_span(s.playlist_visible_secs()))
+                    widgets::fmt_span(s.playlist_visible_secs(), widgets::SpanStyle::Detailed))
         };
         label(hdc, &stat, x, title_cy + 30.0, 520.0, c_mute(), F_SM, W_REG);
     }

@@ -24,18 +24,18 @@ pub(super) fn decoder_thread(rx: Receiver<DecodeTask>, shared: Arc<Shared>,
                              on_thread: impl Fn()) {
     // 平台相关的线程优先级由调用方给（audio 模块只允许 std / cpal / symphonia）
     on_thread();
-    while let Ok((gen, path)) = rx.recv() {
-        // gen 由投递方确定：不能用 `shared.gen` 的当前值，否则快速连切会放错曲目
-        shared.reset_for_track();
+    while let Ok(mut task) = rx.recv() {
+        // 快速连切只保留最新任务，旧曲目不再逐个打开文件。
+        while let Ok(next) = rx.try_recv() { task = next; }
+        let (gen, path) = (task.gen, task.path);
+        // gen 由投递方确定；迟到的任务必须立即丢弃，不能清掉新曲的状态。
+        if !is_current(&shared, gen) { continue; }
+        // 这里不能再 reset：UI 可能刚写入 seek_req，重置会把它抹掉。
+        // 起始续播位置由 task.start_ms 携带；UI 已在发送前清过时钟。
 
         let file = match File::open(&path) {
             Ok(f) => f,
-            Err(_) => {
-                // 打不开文件：交给 UI 提示，不要静默当成"放完了"
-                shared.err.store(ERR_DECODE, Ordering::Relaxed);
-                shared.ended.store(true, Ordering::Relaxed);
-                continue;
-            }
+            Err(_) => { report_error(&shared, gen); continue; }
         };
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
         // 探测提示按真实扩展名给：写死 "flac" 会让 mp3/m4a/ogg 全部探测失败
@@ -46,32 +46,21 @@ pub(super) fn decoder_thread(rx: Receiver<DecodeTask>, shared: Arc<Shared>,
         let probed = match symphonia::default::get_probe().format(
             &hint, mss, &FormatOptions::default(), &MetadataOptions::default()) {
             Ok(p) => p,
-            Err(_) => {
-                shared.err.store(ERR_DECODE, Ordering::Relaxed);
-                shared.ended.store(true, Ordering::Relaxed);
-                continue;
-            }
+            Err(_) => { report_error(&shared, gen); continue; }
         };
         let mut format = probed.format;
         let track = match format.default_track() {
             Some(t) => t,
-            None => {
-                shared.err.store(ERR_DECODE, Ordering::Relaxed);
-                shared.ended.store(true, Ordering::Relaxed);
-                continue;
-            }
+            None => { report_error(&shared, gen); continue; }
         };
         let tid = track.id;
         let params = track.codec_params.clone();
         let mut decoder = match symphonia::default::get_codecs()
             .make(&params, &DecoderOptions::default()) {
             Ok(d) => d,
-            Err(_) => {
-                shared.err.store(ERR_DECODE, Ordering::Relaxed);
-                shared.ended.store(true, Ordering::Relaxed);
-                continue;
-            }
+            Err(_) => { report_error(&shared, gen); continue; }
         };
+        if !is_current(&shared, gen) { continue; }
 
         let src_ch = params.channels.map(|c| c.count()).unwrap_or(2).max(1);
         let src_rate = params.sample_rate.unwrap_or(48_000).max(8_000);
@@ -87,6 +76,18 @@ pub(super) fn decoder_thread(rx: Receiver<DecodeTask>, shared: Arc<Shared>,
         let mut conv = Conv::new(src_ch, src_rate, out_ch, out_rate, params.channels);
         let mut pcm: Vec<f32> = Vec::new();
         let mut res: Vec<f32> = Vec::new();
+        if task.start_ms > 0 && is_current(&shared, gen) {
+            let secs = task.start_ms as f64 / 1000.0;
+            if format.seek(SeekMode::Accurate, SeekTo::Time {
+                time: Time::from(secs), track_id: Some(tid),
+            }).is_ok() {
+                let target = task.start_ms
+                    .saturating_mul(out_rate as u64)
+                    .saturating_mul(out_ch as u64) / 1000;
+                shared.elapsed.store(target as usize, Ordering::Relaxed);
+                shared.total_out.store(target as usize, Ordering::Relaxed);
+            }
+        }
 
         loop {
             if shared.gen.load(Ordering::Relaxed) != gen { break; }
@@ -135,8 +136,49 @@ pub(super) fn decoder_thread(rx: Receiver<DecodeTask>, shared: Arc<Shared>,
             if !res.is_empty() && !shared.push_slice(&res, gen) { break; }
         }
         // 只有还是当前曲目才算「放完」；被切歌时 gen 已经变了
-        if shared.gen.load(Ordering::Relaxed) == gen {
+        if is_current(&shared, gen) {
             shared.ended.store(true, Ordering::Relaxed);
         }
+    }
+}
+
+fn is_current(shared: &Shared, gen: usize) -> bool {
+    shared.gen.load(Ordering::Relaxed) == gen
+}
+
+fn report_error(shared: &Shared, gen: usize) {
+    if is_current(shared, gen) {
+        shared.err.store(ERR_DECODE, Ordering::Relaxed);
+        shared.ended.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
+
+    fn shared() -> Shared {
+        Shared {
+            ring: crate::audio_ring::Ring::new(64),
+            flush_epoch: AtomicU32::new(0), playing: AtomicBool::new(false),
+            volume: AtomicU32::new(0), rg: AtomicU32::new(0), underruns: AtomicUsize::new(0),
+            elapsed: AtomicUsize::new(0), gen: AtomicUsize::new(2),
+            seek_req: AtomicU64::new(NO_SEEK), duration_ms: AtomicU64::new(0),
+            total_out: AtomicUsize::new(0), out_rate: AtomicU32::new(44100),
+            out_ch: AtomicU32::new(2), ended: AtomicBool::new(false), err: AtomicU32::new(0),
+            stream_dead: AtomicBool::new(false), fade_ms: AtomicU32::new(0),
+        }
+    }
+
+    #[test]
+    fn stale_task_error_does_not_poison_current_track() {
+        let s = shared();
+        report_error(&s, 1);
+        assert_eq!(s.err.load(Ordering::Relaxed), 0);
+        assert!(!s.ended.load(Ordering::Relaxed));
+        report_error(&s, 2);
+        assert_eq!(s.err.load(Ordering::Relaxed), ERR_DECODE);
+        assert!(s.ended.load(Ordering::Relaxed));
     }
 }

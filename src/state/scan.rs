@@ -48,6 +48,15 @@ impl State {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.scan = None;
                 crate::scan::ACTIVE.store(false, std::sync::atomic::Ordering::Relaxed);
+                self.notify("扫描线程意外退出，本轮结果已丢弃");
+                // 通道断不能等同于“仍在扫描”：否则排队的重扫永远不启动。
+                if let Some(paths) = self.pending_scan.take() {
+                    let known: Vec<String> = self.alive.iter().zip(self.tracks.iter())
+                        .filter(|(a, _)| **a)
+                        .map(|(_, t)| t.path.clone()).collect();
+                    let (progress, rx) = crate::scan::spawn_opts(paths, known, self.cfg.scan_recursive);
+                    self.scan = Some(ScanJob { rx, progress });
+                }
                 None
             }
         }

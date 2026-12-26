@@ -5,22 +5,22 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use winapi::shared::windef::{HWND, POINT};
-use winapi::um::winuser::{GetCursorPos, InvalidateRect, ScreenToClient};
+use winapi::shared::windef::{HWND, POINT, RECT};
+use winapi::um::winuser::{GetCursorPos, ScreenToClient};
 
 use crate::audio::Audio;
 use crate::layout::Layout;
-use crate::render::client_size;
+use crate::render::{logical_size, logical_xy};
 use crate::state::{State, View};
 use crate::ui::hit_test;
 use crate::refresh_tip;
 
 pub(crate) fn on_move(state: &Rc<RefCell<State>>, audio: &Arc<Audio>, ch: HWND) {
-let (cw, chh) = client_size(ch);
+let (cw, chh) = logical_size(ch);
 let l = Layout::new(cw as f32, chh as f32);
 let mut pt: POINT = unsafe { std::mem::zeroed() };
 unsafe { GetCursorPos(&mut pt); ScreenToClient(ch, &mut pt); }
-let (x, y) = (pt.x as f32, pt.y as f32);
+let (x, y) = logical_xy(pt.x, pt.y);
 {
     // 音量 / 进度 / 沉浸页进度统一走滑块拖拽实现
     if crate::event::slider::on_move(state, audio, ch, &l, x, y) {
@@ -40,7 +40,7 @@ let (x, y) = (pt.x as f32, pt.y as f32);
         s.queue_drop = t;
         drop(s);
         if changed {
-            unsafe { InvalidateRect(ch, &l.queue_rect(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, &l.queue_rect(), 0); }
         }
         return;
     }
@@ -72,51 +72,107 @@ let ctx_hover = match crate::ui::ctx::hit(&s, &l, x, y) {
 let pl_hover = if s.view == View::Playlists { h.row } else { None };
 // 歌手 / 专辑网格卡片悬停
 let card_hover = h.card_idx;
+let search_artist_hover = h.search_artist;
+let search_album_hover = h.search_album;
 // 按面板分别判定：鼠标扫过底栏时不该顺带重绘整张列表与侧栏
 // （以前任一 hover 变化就三块全脏，这是悬停时最大的一笔浪费）。
-let overlay = s.queue_open || s.ctx.is_some() || s.close_ask;
+let overlay = s.queue_open || s.ctx.is_some();
+let overlay_hover = s.queue_hover != h.queue_row || s.hover_ctx != ctx_hover
+    || (overlay && s.hover_btn != h.btn);
+let overlay_bounds: Option<RECT> = if overlay {
+    if s.queue_open {
+        Some(l.queue_rect())
+    } else if let Some((_, cx, cy)) = s.ctx {
+        Some(l.ctx_rect(cx, cy, crate::ui::ctx::items(&s).len()))
+    } else { None }
+} else { None };
 let btn_changed = s.hover_btn != h.btn;
-let title_dirty = btn_changed && s.view != View::Settings && !s.immersive;
-let bar_dirty = s.hover_btn != h.btn || s.queue_hover != h.queue_row
-    || s.hover_prog != over_prog;
-let side_dirty = s.hover_nav != h.nav || s.hover_nav_folder != h.nav_folder
-    || s.hover_side_pl != h.pl_item || s.hover_btn != h.btn;
-let main_dirty = overlay
-    || s.hover_row != h.row || s.hover_letter != h.letter
+let old_panel = crate::ui::ids::hover_panel(s.hover_btn);
+let new_panel = crate::ui::ids::hover_panel(h.btn);
+let btn_scope = old_panel | new_panel;
+let title_dirty = btn_scope & crate::ticker::DIRTY_TITLE != 0
+    && s.view != View::Settings && !s.immersive;
+let bar_dirty = !overlay && ((btn_scope & crate::ticker::DIRTY_BAR != 0 && btn_changed)
+    || s.queue_hover != h.queue_row || s.hover_prog != over_prog);
+let side_dirty = !overlay && (s.hover_nav != h.nav || s.hover_nav_folder != h.nav_folder
+    || s.hover_side_pl != h.pl_item);
+let main_dirty = !overlay && (
+    s.hover_row != h.row
     || s.hover_pl != pl_hover
     || s.hover_card != card_hover
-    || s.hover_folder != h.folder || s.hover_ctx != ctx_hover
-    // 内容区按钮（Hero / 播放全部 / 详情页播放 / 队列页操作 / 歌单删除…）悬停
-    || (matches!(s.view, View::Library | View::AllSongs | View::Artists | View::Albums
-                          | View::Artist(_) | View::Album(_) | View::Queue
-                          | View::Playlists | View::Playlist(_) | View::PlaylistAdd(_))
-        && s.hover_btn != h.btn)
-    // 设置页/歌单页的卡片高亮走 hover_btn，漏掉会让半透明底反复叠加成波纹
-    || (s.view == View::Settings && s.hover_btn != h.btn);
+    || s.hover_search_artist != search_artist_hover
+    || s.hover_search_album != search_album_hover
+    || s.hover_folder != h.folder
+    // 内容区 / 设置页按钮走 main；标题与底栏按钮只脏各自面板。
+    || (btn_changed && btn_scope & crate::ticker::DIRTY_MAIN != 0));
+let mut hover_scope = 0u8;
+if s.hover_row != h.row || s.hover_card != card_hover
+    || s.hover_search_artist != search_artist_hover
+    || s.hover_search_album != search_album_hover
+    || s.hover_pl != pl_hover || s.hover_folder != h.folder {
+    hover_scope |= crate::ticker::DIRTY_MAIN;
+}
+if s.hover_nav != h.nav || s.hover_nav_folder != h.nav_folder
+    || s.hover_side_pl != h.pl_item {
+    hover_scope |= crate::ticker::DIRTY_SIDE;
+}
+if btn_changed { hover_scope |= btn_scope; }
+let hover_changed = btn_changed || s.hover_nav != h.nav
+    || s.hover_row != h.row || s.hover_card != card_hover
+    || s.hover_search_artist != search_artist_hover
+    || s.hover_search_album != search_album_hover
+    || s.hover_nav_folder != h.nav_folder || s.hover_side_pl != h.pl_item
+    || s.hover_pl != pl_hover || s.hover_folder != h.folder
+    || s.hover_ctx != ctx_hover;
+// 行/卡片/内容按钮的悬停立即到位；只有标题条、侧栏和底栏这类小控件做淡入。
+// 大面板若每次换行都跑 140ms 的 60Hz 重绘，鼠标扫过列表就会持续吃满一个核。
+let animate_hover = btn_scope
+        & (crate::ticker::DIRTY_TITLE | crate::ticker::DIRTY_BAR | crate::ticker::DIRTY_SIDE) != 0
+    || s.hover_nav != h.nav || s.hover_nav_folder != h.nav_folder
+    || s.hover_side_pl != h.pl_item;
+if hover_changed && animate_hover {
+    s.hover_at = crate::anim::now_ms();
+    s.hover_scope = if overlay {
+        crate::ticker::DIRTY_QUEUE
+    } else if s.immersive {
+        crate::ticker::DIRTY_IMM
+    } else {
+        hover_scope
+    };
+}
 s.queue_hover = h.queue_row;
 s.hover_ctx = ctx_hover;
 s.hover_nav = h.nav;
 s.hover_btn = h.btn;
 s.hover_row = h.row;
+s.hover_search_artist = search_artist_hover;
+s.hover_search_album = search_album_hover;
 s.hover_pl = pl_hover;
 s.hover_card = card_hover;
 s.hover_side_pl = h.pl_item;
 s.hover_folder = h.folder;
 s.hover_nav_folder = h.nav_folder;
-s.hover_letter = h.letter;
 let immersive = s.immersive;
 unsafe { refresh_tip(ch, &s, &l); }
 drop(s);
 unsafe {
-    if immersive {
-        if btn_changed { InvalidateRect(ch, std::ptr::null(), 0); }
+    if overlay {
+        // 弹层开着时只有弹层自身的悬停变化需要重画；静止的鼠标拖动不产生帧。
+        if overlay_hover {
+            if let Some(mut r) = overlay_bounds {
+                r.left -= 28; r.top -= 28; r.right += 28; r.bottom += 28;
+                crate::render::invalidate_logical(ch, &r, 0);
+            }
+        }
+    } else if immersive {
+        if btn_changed { crate::render::invalidate_logical(ch, std::ptr::null(), 0); }
     } else {
-        if main_dirty { InvalidateRect(ch, &l.main_panel(), 0); }
-        if side_dirty { InvalidateRect(ch, &l.side_panel(), 0); }
-        if bar_dirty { InvalidateRect(ch, &l.bar_panel(), 0); }
+        if main_dirty { crate::render::invalidate_logical(ch, &l.main_panel(), 0); }
+        if side_dirty { crate::render::invalidate_logical(ch, &l.side_panel(), 0); }
+        if bar_dirty { crate::render::invalidate_logical(ch, &l.bar_panel(), 0); }
         // 顶栏（返回 / 前进 / 主题 / 设置 / 窗口键 / 搜索框）的悬停态
         if title_dirty {
-            InvalidateRect(ch, &l.title_panel(), 0);
+            crate::render::invalidate_logical(ch, &l.title_panel(), 0);
         }
     }
 }

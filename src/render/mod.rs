@@ -11,7 +11,8 @@ use winapi::um::winuser::GetClientRect;
 use crate::audio::Audio;
 use crate::render::gfx::{
     clip_pop, clip_push, fill_rect_gdi,
-    GdipRestoreGraphics, GdipSaveGraphics, GdipSetClipRect, GdipSetPixelOffsetMode, GdipSetSmoothingMode,
+    GdipRestoreGraphics, GdipSaveGraphics, GdipScaleWorldTransform, GdipSetClipRect,
+    GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdipTranslateWorldTransform,
 };
 use crate::layout::{Layout, TITLE_H};
 use crate::state::State;
@@ -55,16 +56,23 @@ pub(crate) struct BackBuffer {
     pub(crate) old: HGDIOBJ,
     pub(crate) w: i32,
     pub(crate) h: i32,
+    /// 与后备 DC 同生命周期的 GDI+ 包装，避免每次 WM_PAINT 创建/销毁。
+    pub(crate) g: *mut c_void,
 }
 
 impl Default for BackBuffer {
     fn default() -> Self {
-        Self { dc: ptr::null_mut(), bmp: ptr::null_mut(), old: ptr::null_mut(), w: 0, h: 0 }
+        Self { dc: ptr::null_mut(), bmp: ptr::null_mut(), old: ptr::null_mut(), w: 0, h: 0,
+               g: ptr::null_mut() }
     }
 }
 
 impl BackBuffer {
     pub(crate) unsafe fn release(&mut self) {
+        if !self.g.is_null() {
+            crate::render::gfx::GdipDeleteGraphics(self.g);
+            self.g = ptr::null_mut();
+        }
         if !self.dc.is_null() {
             if !self.old.is_null() { SelectObject(self.dc, self.old); }
             if !self.bmp.is_null() { DeleteObject(self.bmp as HGDIOBJ); }
@@ -91,7 +99,14 @@ impl BackBuffer {
         if bmp.is_null() || bits.is_null() { DeleteDC(dc); return false; }
         ptr::write_bytes(bits as *mut u8, 0xFF, (w as usize) * (h as usize) * 4);
         let old = SelectObject(dc, bmp as HGDIOBJ);
-        *self = Self { dc, bmp, old, w, h };
+        let mut g: *mut c_void = ptr::null_mut();
+        if crate::render::gfx::GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+            SelectObject(dc, old);
+            DeleteObject(bmp as HGDIOBJ);
+            DeleteDC(dc);
+            return false;
+        }
+        *self = Self { dc, bmp, old, w, h, g };
         true
     }
 }
@@ -101,9 +116,14 @@ impl BackBuffer {
 // ---------------------------------------------------------------------------
 pub(crate) unsafe fn paint_all(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut State, a: &Audio,
                     l: &Layout, imm: &mut ImmBg) {
+    let sc = crate::platform::ui_scale();
+    if (sc - 1.0).abs() > 0.001 && sc > 0.0 {
+        GdipScaleWorldTransform(g, sc, sc, 0);
+    }
     GdipSetSmoothingMode(g, 4);
     GdipSetPixelOffsetMode(g, 2);
     crate::render::gfx::bind_g(g);
+    crate::ui::widgets::set_hover_mix(s.hover_mix());
     s.playing = a.shared.playing.load(Ordering::Relaxed);
     bg_fill(bb, 0, 0, l.w as i32, l.h as i32);
     if s.immersive {
@@ -113,19 +133,32 @@ pub(crate) unsafe fn paint_all(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut State,
         draw_window_border(g, l);
         return;
     }
+    let now = crate::anim::now_ms();
+    let page_p = crate::anim::progress(s.anim_page_at, now, crate::anim::D_PAGE);
+    let page_dy = (1.0 - page_p) * 10.0;
     if s.view == crate::state::View::Settings {
         // 设置页是整窗覆盖，不走主区框架
         draw_main(g, hdc, s, l);
     } else {
         draw_titlebar(g, hdc, s, l);
         draw_sidebar(g, hdc, s, l);
-        draw_main(g, hdc, s, l);
+        // 页面切换：内容区轻微上滑 + 淡入
+        if page_dy > 0.01 {
+            let mut st: u32 = 0;
+            let saved = GdipSaveGraphics(g, &mut st) == 0;
+            GdipTranslateWorldTransform(g, 0.0, page_dy, 0);
+            crate::render::gfx::set_offset(0.0, page_dy);
+            draw_main(g, hdc, s, l);
+            crate::render::gfx::set_offset(0.0, 0.0);
+            if saved { GdipRestoreGraphics(g, st); }
+        } else {
+            draw_main(g, hdc, s, l);
+        }
     }
     // 页面过渡：新页面从底色里淡入（§2.3.3）。只盖内容区 ——
     // 标题条与底栏不参与，避免整窗闪一下；设置页是整窗覆盖，也不加。
     if s.view != crate::state::View::Settings {
-        let p = crate::anim::progress(s.anim_page_at, crate::anim::now_ms(), crate::anim::D_PAGE);
-        crate::render::gfx::fade_overlay(g, l.main_x, l.main_y, l.main_w, l.main_h, p);
+        crate::render::gfx::fade_overlay(g, l.main_x, l.main_y, l.main_w, l.main_h, page_p);
     }
     // 底栏直接绘制：省下 ~0.7MB 的缓存位图。底栏本来就是低频重绘，
     // 每帧多 200 个图元（2–3ms）换来一整块内存，划算。
@@ -136,14 +169,26 @@ pub(crate) unsafe fn paint_all(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut State,
     if s.view != crate::state::View::Settings {
         draw_vol_live(g, s, a, l);
     }
-    crate::ui::queue::draw(g, hdc, s, l);
+    let pop_p = crate::anim::progress(s.anim_pop_at, now, crate::anim::D_POP);
+    if s.queue_open && pop_p < 1.0 {
+        // 队列弹窗：轻微上滑 + 淡入
+        let dy = (1.0 - pop_p) * 10.0;
+        let mut st: u32 = 0;
+        let saved = GdipSaveGraphics(g, &mut st) == 0;
+        GdipTranslateWorldTransform(g, 0.0, dy, 0);
+        crate::render::gfx::set_offset(0.0, dy);
+        crate::ui::queue::draw(g, hdc, s, l);
+        crate::render::gfx::set_offset(0.0, 0.0);
+        if saved { GdipRestoreGraphics(g, st); }
+    } else {
+        crate::ui::queue::draw(g, hdc, s, l);
+    }
     // 队列弹窗淡入（§2.3.3）：画完之后再盖底色蒙版
     {
-        let p = crate::anim::progress(s.anim_pop_at, crate::anim::now_ms(), crate::anim::D_POP);
         let r = l.queue_rect();
         crate::render::gfx::fade_overlay(g, r.left as f32, r.top as f32,
                                          (r.right - r.left) as f32,
-                                         (r.bottom - r.top) as f32, p);
+                                         (r.bottom - r.top) as f32, pop_p);
     }
     // 右键菜单是最顶层：压过播放队列弹窗
     crate::ui::ctx::draw(g, hdc, s, l);
@@ -176,67 +221,79 @@ unsafe fn unclip_panel(g: *mut c_void, dc: HDC, st: (i32, u32, bool)) {
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn paint_panels(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut State, a: &Audio,
                        l: &Layout, imm: &mut ImmBg, dirty: &RECT) -> RECT {
+    let sc = crate::platform::ui_scale();
+    if (sc - 1.0).abs() > 0.001 && sc > 0.0 {
+        GdipScaleWorldTransform(g, sc, sc, 0);
+    }
     GdipSetSmoothingMode(g, 4);
     GdipSetPixelOffsetMode(g, 2);
     crate::render::gfx::bind_g(g);
+    crate::ui::widgets::set_hover_mix(s.hover_mix());
     s.playing = a.shared.playing.load(Ordering::Relaxed);
 
     let mut acc = RECT { left: i32::MAX, top: i32::MAX, right: i32::MIN, bottom: i32::MIN };
-    let touched = |r: RECT, acc: &mut RECT| {
-        if r.right <= dirty.left || r.left >= dirty.right
-            || r.bottom <= dirty.top || r.top >= dirty.bottom {
-            return false;
-        }
-        acc.left = acc.left.min(r.left);
-        acc.top = acc.top.min(r.top);
-        acc.right = acc.right.max(r.right);
-        acc.bottom = acc.bottom.max(r.bottom);
-        true
+    let overlap = |r: RECT| -> Option<RECT> {
+        let c = RECT {
+            left: r.left.max(dirty.left), top: r.top.max(dirty.top),
+            right: r.right.min(dirty.right), bottom: r.bottom.min(dirty.bottom),
+        };
+        (c.right > c.left && c.bottom > c.top).then_some(c)
+    };
+    let grow = |c: RECT, acc: &mut RECT| {
+        acc.left = acc.left.min(c.left);
+        acc.top = acc.top.min(c.top);
+        acc.right = acc.right.max(c.right);
+        acc.bottom = acc.bottom.max(c.bottom);
     };
 
     if s.immersive {
-        // the immersive page owns the whole window; repaint it as one piece
+        // 整页绘制算法不变，但 GDI/GDI+ 都裁到真实脏区，回拷也只拷脏区。
+        let st = clip_panel(g, bb, *dirty);
         bg_fill(bb, 0, 0, l.w as i32, l.h as i32);
         draw_immersive(g, hdc, bb, s, a, l, imm);
         crate::ui::tip::draw_toast(g, hdc, s, l);
         draw_window_border(g, l);
-        acc.left = 0; acc.top = 0; acc.right = l.w as i32; acc.bottom = l.h as i32;
-        return acc;
+        unclip_panel(g, bb, st);
+        return *dirty;
     }
     if s.view == crate::state::View::Settings {
-        // 设置页整窗覆盖：任何脏区都整窗重画
+        let st = clip_panel(g, bb, *dirty);
         bg_fill(bb, 0, 0, l.w as i32, l.h as i32);
         draw_main(g, hdc, s, l);
         crate::ui::tip::draw_toast(g, hdc, s, l);
         draw_window_border(g, l);
-        acc.left = 0; acc.top = 0; acc.right = l.w as i32; acc.bottom = l.h as i32;
-        return acc;
+        unclip_panel(g, bb, st);
+        return *dirty;
     }
 
     let tp = l.title_panel();
-    if touched(tp, &mut acc) {
-        let st = clip_panel(g, bb, tp);
+    if let Some(c) = overlap(tp) {
+        grow(c, &mut acc);
+        let st = clip_panel(g, bb, c);
         bg_fill(bb, 0, 0, l.w as i32, TITLE_H as i32);
         draw_titlebar(g, hdc, s, l);
         unclip_panel(g, bb, st);
     }
     let side = l.side_panel();
-    if touched(side, &mut acc) {
-        let st = clip_panel(g, bb, side);
+    if let Some(c) = overlap(side) {
+        grow(c, &mut acc);
+        let st = clip_panel(g, bb, c);
         bg_fill(bb, side.left, side.top, side.right - side.left, side.bottom - side.top);
         draw_sidebar(g, hdc, s, l);
         unclip_panel(g, bb, st);
     }
     let main = l.main_panel();
-    if touched(main, &mut acc) {
-        let st = clip_panel(g, bb, main);
+    if let Some(c) = overlap(main) {
+        grow(c, &mut acc);
+        let st = clip_panel(g, bb, c);
         bg_fill(bb, main.left, main.top, main.right - main.left, main.bottom - main.top);
         draw_main(g, hdc, s, l);
         unclip_panel(g, bb, st);
     }
     let bar = l.bar_panel();
-    if touched(bar, &mut acc) {
-        let st = clip_panel(g, bb, bar);
+    if let Some(c) = overlap(bar) {
+        grow(c, &mut acc);
+        let st = clip_panel(g, bb, c);
         // 必须先铺底色：以前直接叠画，进度线越叠越黑、标题被反复描边，
         // 悬浮时看着就是"字一会儿粗一会儿细 + 底栏在闪"。
         bg_fill(bb, bar.left, bar.top, bar.right - bar.left, bar.bottom - bar.top);
@@ -265,4 +322,35 @@ pub(crate) fn client_size(h: HWND) -> (u32, u32) {
     let mut r: RECT = unsafe { std::mem::zeroed() };
     unsafe { GetClientRect(h, &mut r) };
     ((r.right-r.left).max(0) as u32, (r.bottom-r.top).max(0) as u32)
+}
+
+/// 逻辑客户区尺寸（物理尺寸 / UI_SCALE）：所有 `Layout` / 命中都用它。
+pub(crate) fn logical_size(h: HWND) -> (u32, u32) {
+    let (w, h) = client_size(h);
+    let sc = crate::platform::ui_scale();
+    (((w as f32) / sc).round().max(1.0) as u32,
+     ((h as f32) / sc).round().max(1.0) as u32)
+}
+
+/// 物理坐标 → 逻辑坐标（输入事件里鼠标点换算用）。
+pub(crate) fn logical_xy(x: i32, y: i32) -> (f32, f32) {
+    let sc = crate::platform::ui_scale();
+    (x as f32 / sc, y as f32 / sc)
+}
+
+/// 按逻辑坐标失效矩形：内部乘以 UI_SCALE 落到物理像素；`null` 仍是整窗。
+pub(crate) unsafe fn invalidate_logical(hwnd: HWND, rect: *const RECT, erase: i32) {
+    if rect.is_null() {
+        winapi::um::winuser::InvalidateRect(hwnd, ptr::null(), erase);
+        return;
+    }
+    let sc = crate::platform::ui_scale();
+    let r = *rect;
+    let pr = RECT {
+        left: (r.left as f32 * sc).floor() as i32,
+        top: (r.top as f32 * sc).floor() as i32,
+        right: (r.right as f32 * sc).ceil() as i32,
+        bottom: (r.bottom as f32 * sc).ceil() as i32,
+    };
+    winapi::um::winuser::InvalidateRect(hwnd, &pr, erase);
 }

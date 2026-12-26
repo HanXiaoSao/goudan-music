@@ -10,33 +10,33 @@ use std::sync::Arc;
 
 use winapi::shared::windef::{HWND, POINT};
 use winapi::um::winuser::{
-    GetCursorPos, GetDoubleClickTime, GetFocus, GetKeyState, InvalidateRect, IsZoomed,
+    GetCursorPos, GetDoubleClickTime, GetFocus, GetKeyState, IsZoomed,
     PostMessageW, ReleaseCapture, ScreenToClient, SendMessageW, SetFocus, SetWindowPos,
     ShowWindow, HWND_TOP, SWP_NOACTIVATE, VK_CONTROL, VK_SHIFT, WM_CLOSE, WM_SETFONT,
 };
 
-use crate::app::{add_folder, now_ms, play_at, reload_library, rescan_library, step_track};
+use crate::app::{add_folder, now_ms, play_at, reload_library, rescan_library, step_track, toggle_play};
 use crate::audio::Audio;
 use crate::layout::{Layout, LYR_SLOT};
 use crate::lyrics::lyric_index;
 use crate::platform::set_dwm_border;
-use crate::render::client_size;
+use crate::render::{logical_size, logical_xy};
 use crate::render::gfx::font_for;
 use crate::search_edit::{edit_set_text, edit_show, edit_text};
 use crate::state::{State, View};
 use crate::theme::{is_dark, set_dark};
 use crate::tray;
-use crate::ui::content::{az_jump, locate_current};
+use crate::ui::content::locate_current;
 use crate::ui::{hit_test, ids};
 use crate::{queue_row_is_double, EDIT_HWND, EDIT_SAVED, RENAME_ACTIVE, RENAME_DONE};
 
 /// 左键抬起。`state` / `audio` 是共享句柄，`ch` 是画布、`wh` 是主窗口。
 pub(crate) fn on_left_up(state: &Rc<RefCell<State>>, audio: &Arc<Audio>, ch: HWND, wh: HWND) {
-let (cw, chh) = client_size(ch);
+let (cw, chh) = logical_size(ch);
 let l = Layout::new(cw as f32, chh as f32);
 let mut pt: POINT = unsafe { std::mem::zeroed() };
 unsafe { GetCursorPos(&mut pt); ScreenToClient(ch, &mut pt); }
-let (x, y) = (pt.x as f32, pt.y as f32);
+let (x, y) = logical_xy(pt.x, pt.y);
 {
     // 音量 / 进度 / 沉浸页进度：松手提交，统一走滑块收尾
     if crate::event::slider::on_release(state, audio, ch, &l, x, y) {
@@ -57,7 +57,7 @@ let (x, y) = (pt.x as f32, pt.y as f32);
         drop(s);
         unsafe {
             ReleaseCapture();
-            InvalidateRect(ch, &l.queue_rect(), 0);
+            crate::render::invalidate_logical(ch, &l.queue_rect(), 0);
         }
         if moved {
             return;
@@ -73,7 +73,7 @@ let (x, y) = (pt.x as f32, pt.y as f32);
         s.pressed_nav = 0;
         s.pressed_folder = None;
         s.queue_pressed = None;
-        unsafe { InvalidateRect(ch, ptr::null(), 0); }
+        unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     }
 }
 let mut s = state.borrow_mut();
@@ -81,8 +81,7 @@ let h = hit_test(&s, &l, x, y);
 let mut redraw_main = false;
 let mut redraw_bar = false;
 let mut redraw_side = false;
-// 恢复态下第一次点播放：先记下要起播的位置，等 s 释放后再动音频
-let mut resume_play: Option<(usize, u64)> = None;
+let mut toggle_now = false;
 
 // 右键菜单：命中在 hit_test 最前面，所以这里必须先于所有控件判断
 if s.ctx.is_some() {
@@ -93,17 +92,10 @@ if s.ctx.is_some() {
             let pi = (h.btn - ids::CTX_PLAY) as usize;
             let n = s.cfg.playlists.len();
             if pi < n && !s.order.is_empty() {
-                let add: Vec<String> = s.order.iter()
-                    .filter_map(|&i| s.tracks.get(i))
-                    .map(|t| t.path.clone()).collect();
-                let pl = &mut s.cfg.playlists[pi];
-                let mut added = 0usize;
-                for p in &add {
-                    if !pl.tracks.contains(p) { pl.tracks.push(p.clone()); added += 1; }
-                }
-                let name = pl.name.clone();
+                let name = s.playlist_name(pi).to_string();
+                let order = s.order.clone();
+                let added = s.add_tracks_to_playlist(pi, &order);
                 if added > 0 {
-                    s.cfg.save();
                     s.notify(format!("已加入《{name}》（{added} 首）"));
                 } else {
                     s.notify(format!("这些歌曲都已在《{name}》中"));
@@ -114,7 +106,7 @@ if s.ctx.is_some() {
         s.hover_ctx = None;
         s.pressed_ctx = None;
         drop(s);
-        unsafe { InvalidateRect(ch, ptr::null(), 0); }
+        unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
         return;
     }
     match h.btn {
@@ -125,7 +117,7 @@ if s.ctx.is_some() {
             if let Some(ti) = ti {
                 play_at(state, audio, ti);
             }
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
             return;
         }
         ids::CTX_NEXT => {
@@ -144,10 +136,17 @@ if s.ctx.is_some() {
     s.hover_ctx = None;
     s.pressed_ctx = None;
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 
+if h.btn == ids::SEARCH_CLEAR {
+    s.clear_search();
+    s.hover_btn = 0;
+    drop(s);
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
+    return;
+}
 if h.btn == ids::SEARCH_FIELD {
     // the field is a real control; give it the keyboard
     unsafe {
@@ -157,7 +156,7 @@ if h.btn == ids::SEARCH_FIELD {
         }
     }
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if h.btn == ids::PL_FILTER {
@@ -168,7 +167,22 @@ if h.btn == ids::PL_FILTER {
         }
     }
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
+    return;
+}
+// 搜索结果：点歌手 / 专辑卡片 → 清空搜索并进入对应详情页
+if let Some(ai) = h.search_artist {
+    s.clear_search();
+    s.set_view(View::Artist(ai));
+    drop(s);
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
+    return;
+}
+if let Some(ai) = h.search_album {
+    s.clear_search();
+    s.set_view(View::Album(ai));
+    drop(s);
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 // any click elsewhere takes the keyboard back from the field
@@ -178,7 +192,7 @@ unsafe {
         || (crate::search_edit::PL_EDIT_HWND != 0 && f == crate::search_edit::PL_EDIT_HWND as HWND);
     if on_edit {
         SetFocus(wh);
-        InvalidateRect(ch, ptr::null(), 0);
+        crate::render::invalidate_logical(ch, ptr::null(), 0);
     }
 }
 
@@ -208,7 +222,7 @@ if s.immersive && (s.lyric_menu || h.btn == ids::LYRIC_MODE) {
         s.lyric_menu = false;
     }
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 
@@ -224,7 +238,7 @@ if s.immersive && h.btn == ids::IMM_LYRIC {
     }
     drop(s);
     if let Some(ms) = ms { audio.shared.seek(ms); }
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 
@@ -232,7 +246,7 @@ if s.immersive && h.btn == ids::IMM_LYRIC {
 if h.btn == ids::SET_CLOSE {
     s.nav_back();
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if h.btn == ids::THEME {
@@ -247,28 +261,23 @@ if h.btn == ids::THEME {
     unsafe {
         let e = EDIT_HWND as HWND;
         if !e.is_null() {
-            InvalidateRect(e, ptr::null(), 1);
+            crate::render::invalidate_logical(e, ptr::null(), 1);
         }
     }
     // no mousemove follows a click, so clear it by hand: a lit
     // sun/moon button reads as "selected"
     s.hover_btn = 0;
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if h.btn == ids::BAR_ART {
     // 点底栏封面 = 进入沉浸页
-    s.immersive = true;
-    s.lyric_menu = false;
-    if s.immersive { s.queue_open = false; }
-    if s.immersive {
-        s.lrc_y = -(s.lrc_idx.max(0) as f32) * LYR_SLOT;
-    }
+    s.enter_immersive();
     // no mousemove follows a click: drop the lit state by hand
     s.hover_btn = 0;
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if (ids::CLOSE_ASK..=ids::CLOSE_QUIT).contains(&h.btn) {
@@ -280,7 +289,7 @@ if (ids::CLOSE_ASK..=ids::CLOSE_QUIT).contains(&h.btn) {
         s.cfg.save();
     }
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if h.btn == ids::CONFIRM_PL_DELETE || h.btn == ids::CONFIRM_PL_CANCEL {
@@ -292,7 +301,7 @@ if h.btn == ids::CONFIRM_PL_DELETE || h.btn == ids::CONFIRM_PL_CANCEL {
         }
     }
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if (ids::CONFIRM_TRAY..=ids::CONFIRM_OUTSIDE).contains(&h.btn) {
@@ -318,12 +327,12 @@ if (ids::CONFIRM_TRAY..=ids::CONFIRM_OUTSIDE).contains(&h.btn) {
             s.close_ask = false;
             s.pl_delete_ask = None;
             drop(s);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
         }
         _ => {
             s.close_remember = !s.close_remember;
             drop(s);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
         }
     }
     return;
@@ -334,7 +343,7 @@ if h.btn == ids::SETTINGS_BTN {
     s.set_view(View::Settings);
     s.scroll_list = 0.0; s.scroll_list_t = 0.0;
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if h.btn == ids::ALL_SONGS_BTN {
@@ -342,20 +351,20 @@ if h.btn == ids::ALL_SONGS_BTN {
     s.set_folder_filter(None);
     s.set_view(View::AllSongs);
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 // ---- 新界面交互：顶栏返回 / 前进 / 设置分页 / 网格切换 / 卡片 -----------------
 if h.btn == ids::NAV_BACK {
     s.nav_back();
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if h.btn == ids::NAV_FORWARD {
     s.nav_forward();
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if (ids::SET_PAGE_BASE..=ids::SET_PAGE_BASE + 4).contains(&h.btn) {
@@ -363,15 +372,16 @@ if (ids::SET_PAGE_BASE..=ids::SET_PAGE_BASE + 4).contains(&h.btn) {
     s.scroll_list = 0.0;
     s.scroll_list_t = 0.0;
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if (ids::GRID_FILTER_BASE..ids::GRID_FILTER_BASE + 3).contains(&h.btn) {
     s.grid_filter = h.btn - ids::GRID_FILTER_BASE;
+    s.rebuild_grid_filter();
     s.scroll_list = 0.0;
     s.scroll_list_t = 0.0;
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 for (id, artists, grid) in [
@@ -383,7 +393,7 @@ for (id, artists, grid) in [
         s.scroll_list = 0.0;
         s.scroll_list_t = 0.0;
         drop(s);
-        unsafe { InvalidateRect(ch, ptr::null(), 0); }
+        unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
         return;
     }
 }
@@ -391,29 +401,21 @@ if h.btn == ids::PLAYLISTS_FOLD {
     s.cfg.playlists_open = !s.cfg.playlists_open;
     s.cfg.save();
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if h.btn == ids::QUEUE_SAVE {
-    let pi = s.new_playlist();
-    {
-        let list = s.queue_display().to_vec();
-        for ti in list {
-            s.toggle_playlist(pi, ti);
-        }
-    }
+    let list = s.queue_display().to_vec();
+    let (name, added) = s.new_playlist_with_tracks(&list);
+    s.notify(format!("已保存为《{name}》（{added} 首）"));
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if h.btn == ids::IMM_EXPAND {
-    s.immersive = true;
-    s.lyric_menu = false;
-    s.queue_open = false;
-    s.lrc_y = -(s.lrc_idx.max(0) as f32) * LYR_SLOT;
-    s.hover_btn = 0;
+    s.enter_immersive();
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 // 卡片角标：直接播放该歌手 / 专辑的全部曲目
@@ -432,7 +434,7 @@ if let Some(ci) = h.card_play {
     };
     drop(s);
     if let Some(ti) = first { play_at(state, audio, ti); }
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if let Some(ci) = h.card_idx {
@@ -442,13 +444,13 @@ if let Some(ci) = h.card_idx {
         _ => {}
     }
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if let Some(pi) = h.pl_item {
     s.set_view(View::Playlist(pi));
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if h.btn == ids::IMM_BACK {
@@ -457,7 +459,7 @@ if h.btn == ids::IMM_BACK {
     s.lyric_menu = false;
     s.hover_btn = 0;
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 // 设置 - 外观：主题 / 强调色 / 密度
@@ -475,8 +477,8 @@ if h.btn == ids::SET_THEME_LIGHT || h.btn == ids::SET_THEME_DARK || h.btn == ids
     unsafe {
         set_dwm_border(wh);
         let e = EDIT_HWND as HWND;
-        if !e.is_null() { InvalidateRect(e, ptr::null(), 1); }
-        InvalidateRect(ch, ptr::null(), 0);
+        if !e.is_null() { crate::render::invalidate_logical(e, ptr::null(), 1); }
+        crate::render::invalidate_logical(ch, ptr::null(), 0);
     }
     return;
 }
@@ -489,7 +491,7 @@ if (ids::SET_DENSITY_BASE..=ids::SET_DENSITY_BASE + 2).contains(&h.btn) {
     s.scroll_list = 0.0;
     s.scroll_list_t = 0.0;
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if (ids::SET_ACCENT_BASE..=ids::SET_ACCENT_BASE + 4).contains(&h.btn) {
@@ -499,11 +501,11 @@ if (ids::SET_ACCENT_BASE..=ids::SET_ACCENT_BASE + 4).contains(&h.btn) {
     s.cfg.accent = idx;
     s.cfg.save();
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if (ids::SET_OPT_BASE..=ids::SET_OPT_BASE + 2).contains(&h.btn)
-    || matches!(h.btn, ids::SET_SHOW_COVERS | ids::SET_SHOW_AZ | ids::SET_ROUNDED
+    || matches!(h.btn, ids::SET_SHOW_COVERS | ids::SET_ROUNDED
         | ids::SET_RESUME_POS | ids::SET_AUTO_NEXT | ids::SET_REMEMBER_MODE
         | ids::SET_REMEMBER_VOL) {
     let mut border = false;
@@ -512,7 +514,6 @@ if (ids::SET_OPT_BASE..=ids::SET_OPT_BASE + 2).contains(&h.btn)
         x if x == ids::SET_OPT_BASE + 1 => s.cfg.scan_recursive = !s.cfg.scan_recursive,
         x if x == ids::SET_OPT_BASE + 2 => s.cfg.scan_notify = !s.cfg.scan_notify,
         ids::SET_SHOW_COVERS => s.cfg.show_covers = !s.cfg.show_covers,
-        ids::SET_SHOW_AZ => s.cfg.show_az = !s.cfg.show_az,
         ids::SET_ROUNDED => {
             s.cfg.window_rounded = !s.cfg.window_rounded;
             crate::platform::set_round_enabled(s.cfg.window_rounded);
@@ -528,7 +529,7 @@ if (ids::SET_OPT_BASE..=ids::SET_OPT_BASE + 2).contains(&h.btn)
     drop(s);
     unsafe {
         if border { set_dwm_border(wh); }
-        InvalidateRect(ch, ptr::null(), 0);
+        crate::render::invalidate_logical(ch, ptr::null(), 0);
     }
     return;
 }
@@ -538,13 +539,15 @@ if (ids::SET_FADE_BASE..=ids::SET_FADE_BASE + 2).contains(&h.btn) {
     s.cfg.save();
     drop(s);
     audio.shared.set_fade_ms(fade);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if (ids::HOTKEY_BASE..ids::HOTKEY_BASE + crate::hotkeys::ACTION_COUNT as u8).contains(&h.btn) {
-    s.hotkey_record = Some(h.btn - ids::HOTKEY_BASE);
+    let a = h.btn - ids::HOTKEY_BASE;
+    s.hotkey_record = Some(a);
+    s.osd(format!("录制快捷键：{}（按 Esc 取消）", crate::hotkeys::LABELS[a as usize]));
     drop(s);
-    unsafe { SetFocus(ch); InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { SetFocus(ch); crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if h.btn == ids::HOTKEY_CLEAR {
@@ -553,7 +556,7 @@ if h.btn == ids::HOTKEY_CLEAR {
     drop(s);
     unsafe {
         crate::hotkeys::register_all(wh, &state.borrow().cfg);
-        InvalidateRect(ch, ptr::null(), 0);
+        crate::render::invalidate_logical(ch, ptr::null(), 0);
     }
     state.borrow_mut().notify("已清空全部全局快捷键");
     return;
@@ -566,9 +569,9 @@ if (ids::SET_MODE_BASE..=ids::SET_MODE_BASE + 2).contains(&h.btn) {
     };
     s.set_play_mode(mode);
     s.cfg.play_mode = s.play_mode.as_str().to_string();
-    s.cfg.save();
+    s.cfg.save_soon();
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if h.btn == ids::SET_AUDIO_DEVICE {
@@ -581,7 +584,7 @@ if h.btn == ids::SET_AUDIO_DEVICE {
     s.cfg.output_device = next.clone();
     s.cfg.save();
     drop(s);
-    unsafe { crate::OUTPUT_REBUILD.store(true, Ordering::Relaxed); InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::OUTPUT_REBUILD.store(true, Ordering::Relaxed); crate::render::invalidate_logical(ch, ptr::null(), 0); }
     state.borrow_mut().notify(if next.is_empty() { "输出设备：系统默认".to_string() } else { format!("输出设备：{next}") });
     return;
 }
@@ -591,7 +594,7 @@ if (ids::SET_BUFFER_BASE..=ids::SET_BUFFER_BASE + 3).contains(&h.btn) {
     s.cfg.buffer_size = sz;
     s.cfg.save();
     drop(s);
-    unsafe { crate::OUTPUT_REBUILD.store(true, Ordering::Relaxed); InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::OUTPUT_REBUILD.store(true, Ordering::Relaxed); crate::render::invalidate_logical(ch, ptr::null(), 0); }
     state.borrow_mut().notify(if sz == 0 { "缓冲大小：默认".to_string() } else { format!("缓冲大小：{sz} 采样点") });
     return;
 }
@@ -606,7 +609,7 @@ if h.btn == ids::SET_REPLAY {
     };
     drop(s);
     audio.shared.set_rg(rg);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 // 首页 Hero：暂停 / 播放；没有当前曲目时从第一首开始
@@ -616,18 +619,13 @@ if h.btn == ids::HERO_PLAY {
         drop(s);
         if let Some(ti) = first {
             play_at(state, audio, ti);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
         }
         return;
     }
-    let idle = !audio.shared.playing.load(Ordering::Relaxed);
-    match (idle, s.current) {
-        (true, Some(ti)) if s.resume_ms > 0 => resume_play = Some((ti, s.resume_ms)),
-        _ => { audio.shared.playing.store(idle, Ordering::Relaxed); }
-    }
     drop(s);
-    if let Some((ti, ms)) = resume_play { play_at(state, audio, ti); audio.shared.seek(ms); }
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    toggle_play(state, audio);
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 // 首页 Hero：查看当前曲目所在专辑
@@ -636,7 +634,7 @@ if h.btn == ids::HERO_ALBUM {
         s.set_view(View::Album(ai));
     }
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 // 详情页「加入歌单」：在弹出的歌单选择菜单里点一个
@@ -644,27 +642,18 @@ if h.btn == ids::DETAIL_ADD_PL {
     if s.cfg.playlists.is_empty() {
         // 没有歌单就先建一个，再把当前详情页的曲目整体加进去——
         // 比弹一个「还没有歌单」的死菜单有用
-        let pi = s.new_playlist();
-        let add: Vec<String> = s.order.iter()
-            .filter_map(|&i| s.tracks.get(i))
-            .map(|t| t.path.clone()).collect();
-        let pl = &mut s.cfg.playlists[pi];
-        let mut added = 0usize;
-        for p in add {
-            if !pl.tracks.contains(&p) { pl.tracks.push(p); added += 1; }
-        }
-        let name = pl.name.clone();
-        s.cfg.save();
+        let order = s.order.clone();
+        let (name, added) = s.new_playlist_with_tracks(&order);
         s.notify(format!("已新建《{name}》并加入 {added} 首"));
     } else {
         // 复用右键弹层：位置贴在按钮左下角，条目是歌单名
-        let r = l.detail_btn(1);
+        let r = l.detail_btn(2);
         s.ctx = Some((0, r.left as f32, (r.bottom + 6) as f32));
         s.ctx_kind = crate::state::CtxKind::AddToPlaylist;
         s.hover_ctx = None;
     }
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
 if (ids::WIN_MIN..=ids::WIN_CLOSE).contains(&h.btn) {
@@ -676,7 +665,7 @@ if (ids::WIN_MIN..=ids::WIN_CLOSE).contains(&h.btn) {
         s.close_remember = false;
         s.hover_btn = 0;
         drop(s);
-        unsafe { InvalidateRect(ch, ptr::null(), 0); }
+        unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
         return;
     }
     // 最小化 = 隐藏到托盘（与主流播放器一致）；关闭按记住的选择走
@@ -688,7 +677,7 @@ if (ids::WIN_MIN..=ids::WIN_CLOSE).contains(&h.btn) {
         if action == ids::WIN_MAX {
             if IsZoomed(wh) != 0 { ShowWindow(wh, 9); }
             else { ShowWindow(wh, 3); }
-            InvalidateRect(ch, ptr::null(), 0);
+            crate::render::invalidate_logical(ch, ptr::null(), 0);
         } else if hide {
             PostMessageW(wh, tray::WM_HIDE_TRAY, 0, 0);
         } else {
@@ -710,7 +699,7 @@ if h.btn == ids::RESCAN {
     drop(s);
     if scanning {
         state.borrow_mut().cancel_scan();
-        unsafe { InvalidateRect(ch, ptr::null(), 0); }
+        unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     } else {
         rescan_library(state, ch);
     }
@@ -725,10 +714,7 @@ if let Some(i) = h.folder {
     reload_library(state, audio, ch);
     return;
 }
-if let Some(li) = h.letter {
-    az_jump(&mut s, &l, li);
-    redraw_main = true;
-} else if h.btn == ids::FOLDERS_FOLD {
+if h.btn == ids::FOLDERS_FOLD {
     s.cfg.folders_open = !s.cfg.folders_open;
     s.cfg.save();
     redraw_main = true;
@@ -759,9 +745,7 @@ if let Some(li) = h.letter {
             for &t in tracks.iter().rev() { s.insert_next(t); }
         }
         ids::SEL_QUEUE => {
-            for &t in &tracks {
-                if !s.queue.contains(&t) { s.queue.push(t); }
-            }
+            s.queue_append_unique(&tracks);
         }
         _ => {}
     }
@@ -774,7 +758,16 @@ if let Some(li) = h.letter {
     if let Some(ti) = first {
         play_at(state, audio, ti);
     }
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
+    return;
+} else if h.btn == ids::DETAIL_SHUFFLE {
+    // 详情页「随机播放全部」：整组洗牌进队列并切到随机模式
+    let first = s.shuffle_visible();
+    drop(s);
+    if let Some(ti) = first {
+        play_at(state, audio, ti);
+    }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 } else if h.btn == ids::LOCATE {
     locate_current(&mut s, &l);
@@ -811,7 +804,7 @@ else if h.btn == ids::PL_SHUFFLE {
             s = state.borrow_mut();
             s.notify("这个歌单还没有歌曲");
         }
-        unsafe { InvalidateRect(ch, ptr::null(), 0); }
+        unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
         return;
     }
 }
@@ -838,7 +831,7 @@ else if (ids::PL_NEW..=ids::PL_BACK).contains(&h.btn) {
                 s = state.borrow_mut();
                 s.notify("这个歌单还没有歌曲");
             }
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
             return;
         }
         ids::PL_ADD => {
@@ -879,7 +872,7 @@ else if (ids::PL_NEW..=ids::PL_BACK).contains(&h.btn) {
                 s.hover_btn = 0;
             }
             drop(s);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
             return;
         }
         ids::PL_DONE => {
@@ -906,25 +899,20 @@ else if h.btn == ids::PLAY {
         drop(s);
         if let Some(ti) = first {
             play_at(state, audio, ti);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
         }
         return;
     }
-    // 恢复态下第一次点播放：按恢复位置起播，而不是干翻转
-    let idle = !audio.shared.playing.load(Ordering::Relaxed);
-    match (idle, s.current) {
-        (true, Some(ti)) if s.resume_ms > 0 => resume_play = Some((ti, s.resume_ms)),
-        _ => {
-            audio.shared.playing.store(idle, Ordering::Relaxed);
-            redraw_bar = true;
-        }
-    }
+    // 与空格键共用同一套恢复/暂停语义，避免鼠标暂停漏记续播点。
+    // `s` 仍被后续分支使用，因此在这里只记标志，统一在函数尾部释放后执行。
+    toggle_now = true;
+    redraw_bar = true;
 } else if h.btn == ids::PREV || h.btn == ids::NEXT {
     let target = step_track(&mut s, h.btn == ids::NEXT);
     if let Some(t) = target {
         drop(s);
         play_at(state, audio, t);
-        unsafe { InvalidateRect(ch, ptr::null(), 0); }
+        unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
         return;
     }
 } else if h.btn == ids::ALBUM_PLAY_ALL {
@@ -932,7 +920,7 @@ else if h.btn == ids::PLAY {
         if let Some(&ti) = s.albums.get(ai).and_then(|a| a.tracks.first()) {
             drop(s);
             play_at(state, audio, ti);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
             return;
         }
     }
@@ -950,13 +938,13 @@ else if h.btn == ids::PLAY {
     // 清空队列：弹窗与独立页同一个动作
     s.queue_clear();
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 } else if let Some(qi) = h.queue_remove {
     // 行尾移除：正在播的那首不受影响，只是不再属于待播序列
     s.queue_remove(qi);
     drop(s);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 } else if h.btn == ids::QUEUE_DISMISS || h.btn == ids::QUEUE_CLOSE {
     // 点弹窗外或点关闭：只收起弹窗
@@ -968,7 +956,7 @@ else if h.btn == ids::PLAY {
     let next = s.play_mode.next();
     s.set_play_mode(next);
     s.cfg.play_mode = s.play_mode.as_str().to_string();
-    s.cfg.save();
+    s.cfg.save_soon();
     s.queue_scroll = 0.0;
     s.queue_scroll_t = 0.0;
     redraw_main = true; redraw_bar = true; redraw_side = true;
@@ -982,10 +970,10 @@ else if h.btn == ids::PLAY {
         s.vol_before_mute
     };
     s.cfg.volume = v;
-    s.cfg.save();
+    s.cfg.save_soon();
     drop(s);
     audio.shared.set_volume(v);
-    unsafe { InvalidateRect(ch, &l.bar_panel(), 0); }
+    unsafe { crate::render::invalidate_logical(ch, &l.bar_panel(), 0); }
     return;
 } else if let Some(qi) = h.queue_row {
     // 单击只选中高亮，双击才播放（和主列表一致）
@@ -995,7 +983,7 @@ else if h.btn == ids::PLAY {
             s.sync_shuffle_pos(ti);
             drop(s);
             play_at(state, audio, ti);
-            unsafe { InvalidateRect(ch, ptr::null(), 0); }
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
             return;
         }
     } else {
@@ -1047,7 +1035,7 @@ else if h.btn == ids::PLAY {
                 if ctrl { s.sel_toggle(ti); } else { s.sel_range_to(ti); }
                 s.last_click = None;
                 drop(s);
-                unsafe { InvalidateRect(ch, &l.main_panel(), 0); }
+                unsafe { crate::render::invalidate_logical(ch, &l.main_panel(), 0); }
                 return;
             }
             s.sel_clear();
@@ -1061,7 +1049,7 @@ else if h.btn == ids::PLAY {
                 s.last_click = None;
                 drop(s);
                 play_at(state, audio, ti);
-                unsafe { InvalidateRect(ch, ptr::null(), 0); }
+                unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
                 return;
             }
             s.last_click = Some((ti, now));
@@ -1071,15 +1059,12 @@ else if h.btn == ids::PLAY {
     }
 }
 drop(s);
-if let Some((ti, ms)) = resume_play {
-    play_at(state, audio, ti);
-    audio.shared.seek(ms);
-    unsafe { InvalidateRect(ch, ptr::null(), 0); }
-    return;
+if toggle_now {
+    toggle_play(state, audio);
 }
 unsafe {
-    if redraw_main { InvalidateRect(ch, &l.main_panel(), 0); }
-    if redraw_bar { InvalidateRect(ch, &l.bar_panel(), 0); }
-    if redraw_side { InvalidateRect(ch, &l.side_panel(), 0); }
+    if redraw_main { crate::render::invalidate_logical(ch, &l.main_panel(), 0); }
+    if redraw_bar { crate::render::invalidate_logical(ch, &l.bar_panel(), 0); }
+    if redraw_side { crate::render::invalidate_logical(ch, &l.side_panel(), 0); }
 }
 }

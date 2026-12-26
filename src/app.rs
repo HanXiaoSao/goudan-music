@@ -18,6 +18,11 @@ use crate::state::{PlayMode, State, View, rebuild_albums};
 /// 启动后台扫描：后台线程枚举 + 解析，UI 线程每帧 `State::poll_scan` 收结果。
 /// 已经在扫时忽略重复触发（重扫键 / 拖入 / 启动可能同时发生）。
 pub(crate) fn begin_scan(state: &Rc<RefCell<State>>, paths: &[String]) {
+    begin_scan_with_cache(state, paths, None);
+}
+
+pub(crate) fn begin_scan_with_cache(state: &Rc<RefCell<State>>, paths: &[String],
+    seed: Option<crate::scan_cache::CacheMap>) {
     if paths.is_empty() {
         return;
     }
@@ -34,7 +39,8 @@ pub(crate) fn begin_scan(state: &Rc<RefCell<State>>, paths: &[String]) {
         .filter(|(a, _)| **a)
         .map(|(_, t)| t.path.clone())
         .collect();
-    let (progress, rx) = crate::scan::spawn_opts(paths.to_vec(), known, s.cfg.scan_recursive);
+    let (progress, rx) = crate::scan::spawn_opts_with_cache(
+        paths.to_vec(), known, s.cfg.scan_recursive, seed);
     s.scan = Some(crate::state::ScanJob { rx, progress });
     crate::log::info(&format!("启动后台扫描：{} 个目录/文件", paths.len()));
 }
@@ -101,11 +107,12 @@ pub(crate) fn apply_scan(s: &mut State, audio: &Audio, out: crate::scan::Outcome
         rebuild_albums(s);
         s.refresh_order();
     }
-    // 上次队列存的是路径，要等曲库就绪后才能映射回下标；`restore_queue`
-    // 自己会把 `cfg.queue` 清空，所以每次调用都是安全的（第二次是空操作）。
-    if !s.cfg.queue.is_empty() {
-        s.restore_queue();
-    }
+    // 只做一次启动恢复：托盘隐藏时 persist_queue 写下的快照只是退出备份，
+    // 后续扫描完成不能再拿它覆盖用户刚改过的实时队列。
+            if s.restore_queue_pending {
+                if !s.cfg.queue.is_empty() { s.restore_queue(); }
+                s.restore_queue_pending = false;
+            }
 
     // 本轮扫描期间被排队的新请求（加文件夹 / 拖入）：立刻补跑一轮
     if let Some(paths) = s.pending_scan.take() {
@@ -123,23 +130,25 @@ pub(crate) fn apply_scan(s: &mut State, audio: &Audio, out: crate::scan::Outcome
 
 /// 开屏先用 `scan.bin` 把曲库秒填出来（纯读一个文件，不遍历目录），
 /// 后台扫描随后校准增删改。这样既不白等，也不会先看到空库闪一下。
-pub(crate) fn load_cached_tracks(state: &Rc<RefCell<State>>) {
+pub(crate) fn load_cached_tracks(state: &Rc<RefCell<State>>) -> Option<crate::scan_cache::CacheMap> {
     let cache = crate::scan_cache::load();
     if cache.is_empty() {
-        return;
+        return None;
     }
     let mut s = state.borrow_mut();
     if !s.tracks.is_empty() {
-        return;
+        return None;
     }
-    // 消费式转换：边转边释放缓存表，启动峰值少一份 HashMap 常驻
+    // 从借用的缓存构造曲目，再把同一份缓存交给扫描线程，避免启动扫两次盘。
     let mut tracks: Vec<crate::flac::Track> =
-        cache.into_iter().map(|(p, e)| e.to_track(&p)).collect();
+        cache.iter().map(|(p, e)| e.to_track(p)).collect();
     tracks.sort_by(|a, b| a.path.cmp(&b.path));
     s.alive = vec![true; tracks.len()];
     s.tracks = tracks;
     rebuild_albums(&mut s);
     s.refresh_order();
+    drop(s);
+    Some(cache)
 }
 
 // ---------------------------------------------------------------------------
@@ -258,13 +267,24 @@ pub(crate) fn rescan_library(state: &Rc<RefCell<State>>, canvas: HWND) {
 /// indices are the key of the cover cache, so everything has to go together.
 pub(crate) fn reload_library(state: &Rc<RefCell<State>>, audio: &Audio, canvas: HWND) {
     audio.shared.playing.store(false, Ordering::Relaxed);
+    audio.shared.gen.fetch_add(1, Ordering::Relaxed);
+    audio.shared.reset_for_track();
     {
         let mut s = state.borrow_mut();
+        // 丢弃旧扫描及排队请求：旧任务稍后返回的结果不能把刚清空的曲库重新灌回来。
+        if let Some(job) = s.scan.take() { job.progress.cancel(); }
+        s.pending_scan = None;
+        crate::scan::ACTIVE.store(false, Ordering::Relaxed);
+        s.restore_queue_pending = false;
         s.dispose_all();
         s.tracks.clear();
         s.alive.clear();
         s.albums.clear();
         s.current = None;
+        s.queue.clear();
+        s.sel.clear();
+        s.selected = None;
+        s.ctx = None;
         s.order.clear();
         s.album_order.clear();
         s.shuffle.clear();
@@ -329,6 +349,7 @@ pub(crate) fn play_at(state: &Rc<RefCell<State>>, audio: &Audio, idx: usize) {
         s.cfg.recent.retain(|p| p != &path);
         s.cfg.recent.insert(0, path);
         s.cfg.recent.truncate(100);
+        s.refresh_play_stats();
     }
     // 真正开播了：恢复位置作废，界面改看音频时钟；上一次的设备错误提示也一笔勾销
     s.resume_ms = 0;
@@ -359,12 +380,16 @@ pub(crate) fn play_at(state: &Rc<RefCell<State>>, audio: &Audio, idx: usize) {
     audio.shared.reset_for_track();
     audio.shared.set_rg(rg);
     audio.shared.playing.store(true, Ordering::Relaxed);
-    let _ = audio.tx.send((gen, path));
-    if saved_ms > 0 {
-        audio.shared.seek(saved_ms);
-    }
+    let _ = audio.tx.send(crate::audio::DecodeTask { gen, path, start_ms: saved_ms });
     unsafe { crate::tray::set_tip(crate::l_hwnd(), &tip); }
     }
+
+/// 是否从保存位置起播：必须已暂停、开关打开、有当前位置且进度非零。
+fn resume_target(playing: bool, enabled: bool, resume_ms: u64, current: Option<usize>)
+    -> Option<(usize, u64)> {
+    if playing || !enabled || resume_ms == 0 { return None; }
+    current.map(|ti| (ti, resume_ms))
+}
 
 /// 播放 / 暂停。若刚从配置恢复、音频线程还没加载过曲目，先按**恢复位置**起播，
 /// 否则只翻转 `playing`（普通暂停 / 继续）。
@@ -376,12 +401,10 @@ pub(crate) fn toggle_play(state: &Rc<RefCell<State>>, audio: &Audio) {
             let s = state.borrow();
             (s.resume_ms, s.current, s.cfg.resume_position)
         };
-        if resume > 0 && resume_enabled {
-            if let Some(ti) = cur {
-                play_at(state, audio, ti);
-                audio.shared.seek(resume);
-                return;
-            }
+        if let Some((ti, ms)) = resume_target(playing, resume_enabled, resume, cur) {
+            play_at(state, audio, ti);
+            audio.shared.seek(ms);
+            return;
         }
     } else {
         // 暂停时记住当前曲目的播放进度（按曲目续播）
@@ -439,17 +462,52 @@ pub(crate) unsafe fn window_box(h: HWND) -> Option<config::WindowBox> {
     if GetWindowRect(h, &mut r) == 0 {
         return None;
     }
-    Some(config::WindowBox { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top })
+    // 配置统一存逻辑像素（96 DPI 基准），高分屏还原时再乘以当前缩放
+    let sc = crate::platform::ui_scale();
+    Some(config::WindowBox {
+        x: (r.left as f32 / sc).round() as i32,
+        y: (r.top as f32 / sc).round() as i32,
+        w: ((r.right - r.left) as f32 / sc).round() as i32,
+        h: ((r.bottom - r.top) as f32 / sc).round() as i32,
+    })
+}
+
+/// 影响可见封面集合的输入签名。计时进度刷新、Toast 变化等不包含在内。
+pub(crate) fn want_signature(s: &State, l: &crate::layout::Layout) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.cache.cover_gen.hash(&mut h);
+    s.cache.queue_rev.hash(&mut h);
+    s.current.hash(&mut h);
+    (s.scroll_list.round() as i32).hash(&mut h);
+    (s.queue_scroll.round() as i32).hash(&mut h);
+    s.queue_open.hash(&mut h);
+    s.cfg.show_covers.hash(&mut h);
+    s.grid_filter.hash(&mut h);
+    s.artist_grid.hash(&mut h);
+    s.album_grid.hash(&mut h);
+    s.search_query.hash(&mut h);
+    s.folder_filter.hash(&mut h);
+    s.order.len().hash(&mut h);
+    (l.w.to_bits(), l.h.to_bits()).hash(&mut h);
+    let view = match s.view {
+        View::Library => 0usize, View::AllSongs => 1, View::Artists => 2,
+        View::Albums => 3, View::Artist(i) => 10 + i, View::Album(i) => 100 + i,
+        View::Playlists => 4, View::Playlist(i) => 1000 + i,
+        View::PlaylistAdd(i) => 2000 + i, View::Queue => 5, View::Settings => 6,
+    };
+    view.hash(&mut h);
+    h.finish()
 }
 
 /// 收集当前屏幕需要的 160px 封面：当前播放与详情主图、队列弹窗、当前可见列表与网格行。
 /// 底栏、沉浸页、首页 Hero 共用当前曲目封面；总张数上限 18，避免把整库封面拉进内存。
-pub(crate) fn want_set(s: &State, l: &crate::layout::Layout) -> Vec<u64> {
+pub(crate) fn want_set(s: &State, l: &crate::layout::Layout, want: &mut Vec<u64>) {
     const COVER_CAP: usize = 18;
+    want.clear();
     if !s.cfg.show_covers {
-        return Vec::new();
+        return;
     }
-    let mut want: Vec<u64> = Vec::with_capacity(COVER_CAP);
     let mut add = |key: Option<u64>| {
         if let Some(k) = key {
             if want.len() < COVER_CAP && !want.contains(&k) {
@@ -480,9 +538,28 @@ pub(crate) fn want_set(s: &State, l: &crate::layout::Layout) -> Vec<u64> {
 
     // 3) 主列表（搜索 / 首页 / 全部歌曲 / 详情 / 歌单 / 队列页）
     let rows_spec: Option<(&[usize], f32, f32, f32)> = if !s.search_query.trim().is_empty() {
+        let sl = l.search_layout(s.search_artist_hits.len(),
+                                 s.search_album_hits.len(), s.search_hits.len());
+        let view_bottom = l.main_y + l.main_h;
+        // 搜索页的歌手 / 专辑卡片封面
+        for (i, &ai) in s.search_artists().iter().take(sl.artist_cols).enumerate() {
+            let r = sl.artist_card(l, i);
+            let y = r.top as f32 - s.scroll_list;
+            let h = (r.bottom - r.top) as f32;
+            if y + h >= l.main_y && y <= view_bottom {
+                add(s.artist_cover_key(ai));
+            }
+        }
+        for (i, &ai) in s.search_albums().iter().take(sl.album_cols).enumerate() {
+            let r = sl.album_card(l, i);
+            let y = r.top as f32 - s.scroll_list;
+            let h = (r.bottom - r.top) as f32;
+            if y + h >= l.main_y && y <= view_bottom {
+                add(s.album_key_of_idx(ai));
+            }
+        }
         let list = s.search_results();
-        let top = l.table_top(View::AllSongs) + crate::layout::THEAD_H;
-        let vh = (l.main_y + l.main_h - 12.0 - top).max(0.0);
+        let vh = (view_bottom - 12.0 - sl.list_top).max(0.0);
         Some((list, s.scroll_list, crate::layout::list_row_h(), vh))
     } else {
         match s.view {
@@ -574,7 +651,20 @@ pub(crate) fn want_set(s: &State, l: &crate::layout::Layout) -> Vec<u64> {
             add(track_key(ti));
         }
     }
-    want
 }
 
 // 扫描相关的单测在 `scan.rs`（纯逻辑模块），这里只做动作编排。
+
+#[cfg(test)]
+mod tests {
+    use super::resume_target;
+
+    #[test]
+    fn resume_only_when_paused_enabled_and_positioned() {
+        assert_eq!(resume_target(false, true, 500, Some(3)), Some((3, 500)));
+        assert_eq!(resume_target(true, true, 500, Some(3)), None);
+        assert_eq!(resume_target(false, false, 500, Some(3)), None);
+        assert_eq!(resume_target(false, true, 0, Some(3)), None);
+        assert_eq!(resume_target(false, true, 500, None), None);
+    }
+}

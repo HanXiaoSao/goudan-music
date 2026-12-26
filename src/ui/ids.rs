@@ -29,6 +29,8 @@ pub(crate) const WIN_CLOSE: u8 = 12;
 /// 标题条空白处：拖动窗口
 pub(crate) const CAPTION: u8 = 13;
 pub(crate) const SEARCH_FIELD: u8 = 26;
+/// 搜索框内清空按钮
+pub(crate) const SEARCH_CLEAR: u8 = 165;
 /// 顶栏齿轮：打开设置页（侧栏底部的设置入口已删除）
 pub(crate) const SETTINGS_BTN: u8 = 15;
 
@@ -53,8 +55,10 @@ pub(crate) const QUEUE_SAVE: u8 = 86;
 pub(crate) const HERO_PLAY: u8 = 88;
 /// 首页 Hero：「查看专辑」
 pub(crate) const HERO_ALBUM: u8 = 89;
-/// 详情页（歌手 / 专辑）「加入歌单」
+/// 详情页（歌手 / 专辑）「整组加入歌单」
 pub(crate) const DETAIL_ADD_PL: u8 = 107;
+/// 详情页（歌手 / 专辑）「随机播放全部」
+pub(crate) const DETAIL_SHUFFLE: u8 = 164;
 
 // ---- 设置页 -------------------------------------------------------------
 pub(crate) const SET_CLOSE: u8 = 21;
@@ -94,7 +98,6 @@ pub(crate) const SET_THEME_SYSTEM: u8 = 111;
 pub(crate) const SET_DENSITY_BASE: u8 = 112;
 pub(crate) const SET_OPT_BASE: u8 = 116;
 pub(crate) const SET_SHOW_COVERS: u8 = 120;
-pub(crate) const SET_SHOW_AZ: u8 = 121;
 pub(crate) const SET_ROUNDED: u8 = 122;
 pub(crate) const SET_RESUME_POS: u8 = 123;
 pub(crate) const SET_AUTO_NEXT: u8 = 124;
@@ -151,3 +154,36 @@ pub(crate) const CONFIRM_TRAY: u8 = 70;
 pub(crate) const CONFIRM_QUIT: u8 = 71;
 pub(crate) const CONFIRM_CHECK: u8 = 72;
 pub(crate) const CONFIRM_OUTSIDE: u8 = 73;
+
+/// 按钮所属的悬停面板。悬停淡入只应重绘实际拥有旧/新按钮的面板。
+pub(crate) fn hover_panel(id: u8) -> u8 {
+    use crate::ticker::{DIRTY_BAR, DIRTY_IMM, DIRTY_MAIN, DIRTY_TITLE};
+    if id == 0 { return 0; }
+    if matches!(id, THEME | WIN_MIN | WIN_MAX | WIN_CLOSE | CAPTION
+        | SEARCH_FIELD | SEARCH_CLEAR | SETTINGS_BTN | NAV_BACK | NAV_FORWARD) {
+        DIRTY_TITLE
+    } else if matches!(id, PLAY | PREV | NEXT | BAR_ART | PLAY_MODE | VOL_BTN
+        | VOL_TRACK | QUEUE_POPUP | IMM_EXPAND) {
+        DIRTY_BAR
+    } else if matches!(id, IMM_BACK | IMM_PROGRESS | IMM_LYRIC | LYRIC_MODE
+        | LYRIC_MENU_INSIDE)
+        || (LYRIC_OPT_BASE..=LYRIC_OPT_BASE + 2).contains(&id) {
+        DIRTY_IMM
+    } else {
+        DIRTY_MAIN
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hover_panels_are_partitioned_by_owner() {
+        use crate::ticker::{DIRTY_BAR, DIRTY_MAIN, DIRTY_TITLE};
+        assert_eq!(hover_panel(THEME), DIRTY_TITLE);
+        assert_eq!(hover_panel(PLAY), DIRTY_BAR);
+        assert_eq!(hover_panel(PLAY_ALL), DIRTY_MAIN);
+        assert_eq!(hover_panel(0), 0);
+    }
+}

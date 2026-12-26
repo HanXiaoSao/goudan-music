@@ -15,7 +15,7 @@ use winapi::um::wingdi::{
 };
 use winapi::um::winuser::{
     CallWindowProcW, CreateWindowExW, DrawTextW, GetClientRect, GetDC, GetFocus,
-    GetWindowTextW, InvalidateRect, ReleaseDC, SendMessageW,
+    GetWindowTextLengthW, GetWindowTextW, InvalidateRect, ReleaseDC, SendMessageW,
     SetFocus, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
     TrackMouseEvent, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
     ES_LEFT, ES_AUTOHSCROLL, ES_NOHIDESEL, GWLP_WNDPROC, HWND_TOP, SWP_NOACTIVATE,
@@ -93,8 +93,9 @@ unsafe fn paint_placeholder(hwnd: HWND, text: &str) {
     if GetClientRect(hwnd, &mut rc) == 0 {
         return;
     }
-    let mut buf = [0u16; 1];
-    if GetWindowTextW(hwnd, buf.as_mut_ptr(), 1) > 0 || GetFocus() == hwnd {
+    // 注意：GetWindowTextW(buf, 1) 在控件非空时也可能只写入 '\0' 而返回 0，
+    // 必须用 GetWindowTextLengthW 判断是否有文字，否则占位会叠在输入内容上。
+    if GetWindowTextLengthW(hwnd) > 0 || GetFocus() == hwnd {
         return;
     }
     let hdc = GetDC(hwnd);
@@ -157,7 +158,19 @@ pub(crate) unsafe fn hover_left() {
 pub(crate) unsafe fn edit_chrome_dirty() {
     let cv = CANVAS_HWND as HWND;
     if !cv.is_null() {
-        InvalidateRect(cv, ptr::null(), 0);
+        let (w, h) = crate::render::logical_size(cv);
+        let l = crate::layout::Layout::new(w as f32, h as f32);
+        crate::render::invalidate_logical(cv, &l.title_panel(), 0);
+    }
+}
+
+/// 歌单筛选输入框位于内容区，焦点/悬停变化只脏主面板。
+pub(crate) unsafe fn pl_edit_chrome_dirty() {
+    let cv = CANVAS_HWND as HWND;
+    if !cv.is_null() {
+        let (w, h) = crate::render::logical_size(cv);
+        let l = crate::layout::Layout::new(w as f32, h as f32);
+        crate::render::invalidate_logical(cv, &l.main_panel(), 0);
     }
 }
 
@@ -175,9 +188,14 @@ pub(crate) unsafe fn edit_place(l: &Layout) {
     // created after it ends up *below* it and the typed text stays invisible.
     // 单行 EDIT 把文字画在客户区顶端：高度收到 18、上下各留 7 才是视觉居中；
     // 左缘 38 = 设计稿 `padding 0 14` + 15px 放大镜 + `gap 9`，右缘同样留 14。
-    SetWindowPos(e, HWND_TOP, b.left + 38, b.top + 7,
-                 (b.right - b.left) - 52, 18,
-                 SWP_NOACTIVATE);
+    // Layout 是逻辑像素，定位子窗口时乘 UI_SCALE 落到物理像素。
+    let sc = crate::platform::ui_scale();
+    let x = ((b.left + 38) as f32 * sc).round() as i32;
+    let y = ((b.top + 7) as f32 * sc).round() as i32;
+    // 右侧预留清空按钮（×）的位置，避免长文本压到按钮上
+    let w = (((b.right - b.left) - 74) as f32 * sc).round() as i32;
+    let h = (18.0 * sc).round() as i32;
+    SetWindowPos(e, HWND_TOP, x, y, w, h, SWP_NOACTIVATE);
 }
 
 pub(crate) unsafe fn edit_set_text(t: &str) {
@@ -352,7 +370,7 @@ unsafe extern "system" fn pl_edit_proc(hwnd: HWND, msg: UINT, w: WPARAM, l: LPAR
         match w as i32 {
             0x1B => {
                 edit_set_text_hwnd(hwnd, "");
-                edit_chrome_dirty();
+                pl_edit_chrome_dirty();
                 SetFocus(MAIN_HWND as HWND);
                 return 0;
             }
@@ -364,7 +382,7 @@ unsafe extern "system" fn pl_edit_proc(hwnd: HWND, msg: UINT, w: WPARAM, l: LPAR
         }
     }
     if msg == WM_SETFOCUS || msg == WM_KILLFOCUS {
-        edit_chrome_dirty();
+        pl_edit_chrome_dirty();
     }
     if PL_OLD_PROC == 0 {
         return 0;
@@ -423,8 +441,12 @@ pub(crate) unsafe fn pl_edit_place(l: &Layout) {
         return;
     }
     let b = l.pl_filter_box();
-    SetWindowPos(e, HWND_TOP, b.left + 10, b.top + 7,
-                 (b.right - b.left) - 20, 16, SWP_NOACTIVATE);
+    let sc = crate::platform::ui_scale();
+    let x = ((b.left + 10) as f32 * sc).round() as i32;
+    let y = ((b.top + 7) as f32 * sc).round() as i32;
+    let w = (((b.right - b.left) - 20) as f32 * sc).round() as i32;
+    let h = (16.0 * sc).round() as i32;
+    SetWindowPos(e, HWND_TOP, x, y, w, h, SWP_NOACTIVATE);
 }
 
 pub(crate) unsafe fn pl_edit_show(on: bool) {

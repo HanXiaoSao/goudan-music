@@ -100,12 +100,13 @@ fn cache_dir() -> PathBuf { crate::config::Config::dir().join("thumbs") }
 
 /// `fsize` 是这个音频文件的字节数：文件名不变但内容被替换时，
 /// 只靠 (path, offset, len) 会一直命中旧缩略图，必须把文件版本带进 key。
-fn cache_path(path: &str, offset: u64, len: u32, fsize: u64, px: i32) -> PathBuf {
-    let mut key = Vec::with_capacity(path.len() + 24);
+fn cache_path(path: &str, offset: u64, len: u32, fsize: u64, mtime: u128, px: i32) -> PathBuf {
+    let mut key = Vec::with_capacity(path.len() + 32);
     key.extend_from_slice(path.as_bytes());
     key.extend_from_slice(&offset.to_le_bytes());
     key.extend_from_slice(&len.to_le_bytes());
     key.extend_from_slice(&fsize.to_le_bytes());
+    key.extend_from_slice(&mtime.to_le_bytes());
     key.extend_from_slice(&px.to_le_bytes());
     let mut h: u64 = 14695981039346656037;
     for b in key {
@@ -207,8 +208,13 @@ fn image_ext(h: &[u8]) -> &'static str {
 /// 解码内嵌封面：先查磁盘缓存，未命中才写临时文件走 WIC 缩放解码。
 pub(crate) fn decode_cover(path: &str, offset: u64, len: u32, px: i32) -> Option<Vec<u8>> {
     if len == 0 || len > 6_000_000 { return None; }
-    let fsize = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let cache = cache_path(path, offset, len, fsize, px);
+    let (fsize, mtime) = fs::metadata(path).map(|m| {
+        let mt = m.modified().ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos()).unwrap_or(0);
+        (m.len(), mt)
+    }).unwrap_or((0, 0));
+    let cache = cache_path(path, offset, len, fsize, mtime, px);
     if let Ok(pix) = fs::read(&cache) {
         if pix.len() == tile_bytes(px) { return Some(pix); }
     }
@@ -254,7 +260,11 @@ pub(crate) fn decode_cover(path: &str, offset: u64, len: u32, px: i32) -> Option
     let partial = dir.join(format!("{hash}.part"));
     if let Ok(mut w) = File::create(&partial) {
         if w.write_all(&pix).is_ok() {
-            let _ = fs::rename(&partial, &cache);
+            drop(w);
+            if fs::rename(&partial, &cache).is_ok() {
+                // 新写入后就地执行容量裁剪，长会话不会无限增长。
+                trim_cache();
+            }
         }
     }
     Some(pix)
@@ -291,13 +301,24 @@ pub(crate) fn cover_worker(rx: Receiver<CoverJob>, tx: Sender<CoverDone>) {
     trim_cache();
     while let Ok(job) = rx.recv() {
         let pix = decode_cover(&job.path, job.offset, job.len, job.px).unwrap_or_default();
-        if tx.send(CoverDone { album: job.album, gen: job.gen, px: job.px, pix }).is_err() { break; }
+        let sent = tx.send(CoverDone { album: job.album, gen: job.gen, px: job.px, pix }).is_ok();
+        crate::COVER_READY.store(true, std::sync::atomic::Ordering::Relaxed);
+        if !sent { break; }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::image_ext;
+    use super::{cache_path, image_ext};
+
+    #[test]
+    fn thumbnail_key_changes_when_same_size_file_is_replaced() {
+        let a = cache_path("C:/m/a.flac", 10, 20, 1000, 111, 192);
+        let b = cache_path("C:/m/a.flac", 10, 20, 1000, 222, 192);
+        let c = cache_path("C:/m/a.flac", 10, 20, 1000, 111, 192);
+        assert_ne!(a, b);
+        assert_eq!(a, c);
+    }
 
     #[test]
     fn sniff_common_cover_formats() {

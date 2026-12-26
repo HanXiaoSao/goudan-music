@@ -4,16 +4,13 @@
 //! 部分机器上根本导不出来；而且自绘能保证配色、圆角、字体与主界面完全一致。
 //!
 //! 结果落在 `Config::close_action`：0 = 每次询问 / 1 = 最小化到托盘 / 2 = 直接退出。
-use std::ptr;
-
 use winapi::ctypes::c_void;
 use winapi::shared::windef::HDC;
 
 use crate::layout::{rect_hit, Layout};
 use crate::render::elevate::{elevate, Level};
 use crate::render::gfx::{
-    fill_round, text, text_center_y, text_w,
-    GdipCreatePen1, GdipDeletePath, GdipDeletePen, GdipDrawPath, GdipDrawLine,
+    fill_round, text, text_center_y, text_w, GdipDrawLine,
 };
 use crate::state::State;
 use crate::theme::{
@@ -91,21 +88,15 @@ unsafe fn draw_close_dialog(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let cb = l.confirm_check();
     let (bx, by) = (cb.left as f32, cb.top as f32);
     let box_hot = s.hover_btn == BTN_REMEMBER;
-    let mut pen: *mut c_void = ptr::null_mut();
-    if GdipCreatePen1(if box_hot { g_accent() } else { hov(70) }, 1.4, 2, &mut pen) == 0
-        && !pen.is_null() {
-        let p = crate::render::gfx::rounded_path(bx + 0.5, by + 0.5, 19.0, 19.0, 3.0);
-        GdipDrawPath(g, pen, p);
-        GdipDeletePath(p);
-        GdipDeletePen(pen);
-    }
+    crate::ui::widgets::stroke_round_w(
+        g, bx, by, 20.0, 20.0, 3.0,
+        if box_hot { g_accent() } else { hov(70) }, 1.4);
     if s.close_remember {
-        // 勾：两段折线
-        let mut p2: *mut c_void = ptr::null_mut();
-        if GdipCreatePen1(g_accent(), 1.8, 2, &mut p2) == 0 && !p2.is_null() {
+        // 勾：两段折线，使用有上限的缓存画笔。
+        let p2 = crate::render::gfx::cached_pen(g_accent(), 1.8);
+        if !p2.is_null() {
             GdipDrawLine(g, p2, bx + 4.5, by + 10.0, bx + 8.5, by + 14.5);
             GdipDrawLine(g, p2, bx + 8.5, by + 14.5, bx + 15.5, by + 5.5);
-            GdipDeletePen(p2);
         }
     }
     text_center_y(hdc, "记住我的选择", bx + 28.0, by + 10.0,
@@ -122,15 +113,9 @@ unsafe fn draw_close_dialog(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
         if i == 0 {
             // 次要动作：描边胶囊
             fill_round(g, rx, ry, rw, rh, rh * 0.5, control_fill(hot, press));
-            let mut p: *mut c_void = ptr::null_mut();
-            if GdipCreatePen1(if hot { g_text2() } else { hov(60) }, 1.2, 2, &mut p) == 0
-                && !p.is_null() {
-                let path = crate::render::gfx::rounded_path(rx + 0.5, ry + 0.5,
-                                                            rw - 1.0, rh - 1.0, rh * 0.5);
-                GdipDrawPath(g, p, path);
-                GdipDeletePath(path);
-                GdipDeletePen(p);
-            }
+            crate::ui::widgets::stroke_round_w(
+                g, rx, ry, rw, rh, rh * 0.5,
+                if hot { g_text2() } else { hov(60) }, 1.2);
             let tw = text_w(hdc, label, 11, 600) as f32;
             text_center_y(hdc, label, rx + (rw - tw) * 0.5, ry + rh * 0.5,
                           if hot { c_text() } else { c_text2() }, 11, 600);

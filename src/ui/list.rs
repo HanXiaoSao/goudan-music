@@ -6,7 +6,7 @@ use winapi::shared::windef::HDC;
 use crate::flac::Track;
 use crate::layout::{COL_DUR, COL_GAP, COL_IDX, COL_PAD};
 use crate::render::gfx::{
-    draw_icon, fill_round, fill_round_grad, label, label_right, text_center_y, text_w,
+    draw_icon, fill_round_grad, label, label_mark, label_num_right, text_center_y, text_w,
 };
 use crate::theme::scale::*;
 use crate::theme::{c_mute, c_text, c_text2, g_text};
@@ -38,6 +38,8 @@ pub(crate) struct TrackRow<'a> {
     pub(crate) index: u32,
     /// 专辑封面（图 + 源边长）；None 用渐变占位
     pub(crate) cover: Option<(*mut c_void, i32)>,
+    /// 搜索关键词（小写）；Some 时标题/歌手/专辑命中片段用强调色标出
+    pub(crate) highlight: Option<&'a [String]>,
 }
 
 pub(crate) unsafe fn track_row(g: *mut c_void, hdc: HDC, r: &TrackRow) {
@@ -60,11 +62,7 @@ pub(crate) unsafe fn track_row(g: *mut c_void, hdc: HDC, r: &TrackRow) {
         let num_cx = r.x0 + COL_PAD + COL_IDX * 0.5;
         if r.cur {
             // 设计稿 `.eq`：三根 2px 竖条、间距 2、底部对齐，静态近似（不逐帧空转）
-            let base = cy + 6.0;
-            for (dx, h) in [(-4.0f32, 6.0f32), (0.0, 12.0), (4.0, 8.0)] {
-                fill_round(g, num_cx + dx - 1.0, base - h, 2.0, h, 1.0,
-                           crate::theme::g_accent());
-            }
+            widgets::eq_bars(g, num_cx, cy, crate::theme::g_accent());
         } else {
             let n = format!("{:02}", r.index);
             let nw = text_w(hdc, &n, F_XS, W_REG) as f32;
@@ -92,20 +90,32 @@ pub(crate) unsafe fn track_row(g: *mut c_void, hdc: HDC, r: &TrackRow) {
     // 设计稿 `.trow .name{gap:10px}`：封面 34 + 10 = 歌名起点
     let title_x = tx + 44.0;
     let title_max = (ax - COL_GAP - title_x).max(40.0);
-    label(hdc, &t.title, title_x, cy, title_max,
-          if r.cur { crate::theme::c_accent() } else { c_text() },
-          F_SM, W_SEMI);
-    label(hdc, if t.artist.is_empty() { "—" } else { &t.artist }, ax, cy,
-          (alx - ax - COL_GAP).max(20.0), c_text2(), F_XS, W_REG);
-    // 专辑列右缘 = 时长列左缘 - gap
-    let album_right = right - COL_DUR - COL_GAP;
-    label(hdc, if t.album.is_empty() { "—" } else { &t.album }, alx, cy,
-          (album_right - alx).max(20.0), c_text2(), F_XS, W_REG);
+    let title_col = if r.cur { crate::theme::c_accent() } else { c_text() };
+    let artist_txt = if t.artist.is_empty() { "—" } else { &t.artist };
+    let album_txt = if t.album.is_empty() { "—" } else { &t.album };
+    if let Some(terms) = r.highlight {
+        let mark = crate::theme::c_accent();
+        label_mark(hdc, &t.title, title_x, cy, title_max, title_col, mark,
+                   F_MD, W_SEMI, terms);
+        label_mark(hdc, artist_txt, ax, cy, (alx - ax - COL_GAP).max(20.0),
+                   c_text2(), mark, F_SM, W_REG, terms);
+        let album_right = right - COL_DUR - COL_GAP;
+        label_mark(hdc, album_txt, alx, cy, (album_right - alx).max(20.0),
+                   c_text2(), mark, F_SM, W_REG, terms);
+    } else {
+        label(hdc, &t.title, title_x, cy, title_max, title_col, F_MD, W_SEMI);
+        label(hdc, artist_txt, ax, cy,
+              (alx - ax - COL_GAP).max(20.0), c_text2(), F_SM, W_REG);
+        // 专辑列右缘 = 时长列左缘 - gap
+        let album_right = right - COL_DUR - COL_GAP;
+        label(hdc, album_txt, alx, cy,
+              (album_right - alx).max(20.0), c_text2(), F_SM, W_REG);
+    }
     // 行尾有移除图标时，时长整体左让一列，避免图标压在时间上
     let has_icon = matches!(r.icon, RowIcon::Remove);
     let dur_right = if has_icon { right - 24.0 } else { right };
-    let dur = format!("{}:{:02}", t.duration / 60, t.duration % 60);
-    label_right(hdc, &dur, dur_right, cy, COL_DUR, c_mute(), F_XS, W_REG);
+    let dur = crate::ui::widgets::fmt_clock(t.duration as u64);
+    label_num_right(hdc, &dur, dur_right, cy, c_mute(), F_SM, W_REG);
 
     // 行尾图标：贴内容右缘内 8px，与时长不重叠
     let hcx = right - 8.0;

@@ -100,6 +100,28 @@ pub(crate) enum View {
     Settings,
 }
 
+#[derive(Default)]
+pub(crate) struct LibraryStats {
+    pub(crate) total_secs: u32,
+    pub(crate) played: usize,
+    pub(crate) total_plays: u32,
+    /// (标题, 次数)，已按次数降序取前 5。
+    pub(crate) top: Vec<(String, u32)>,
+    /// 最近播放的前 5 个标题。
+    pub(crate) recent: Vec<String>,
+    /// 目录 → 该目录曲目总字节数；设置页文件夹徽标直接读取。
+    pub(crate) folder_bytes: HashMap<String, u64>,
+    /// 与 artist_groups 等长：总时长与代表封面，列表/网格绘制不再逐卡片扫成员。
+    pub(crate) artist_secs: Vec<u32>,
+    pub(crate) artist_covers: Vec<Option<u64>>,
+    pub(crate) artist_has_cover: Vec<bool>,
+    /// 与 tracks/albums 等长：曲目无损标记与专辑首个可用封面曲目。
+    pub(crate) lossless: Vec<bool>,
+    pub(crate) album_covers: Vec<Option<usize>>,
+    /// 队列剩余时长（与队列页头部口径一致）：随队列变更重建。
+    pub(crate) queue_rest_secs: u32,
+}
+
 #[derive(Clone)]
 pub(crate) struct Album {
     pub(crate) name: String,
@@ -126,6 +148,15 @@ pub(crate) struct Caches {
     pub(crate) failed: HashSet<(u64, i32)>,
     /// 本帧要用到的专辑：hero / 行
     pub(crate) want: Vec<u64>,
+    /// 影响 want 集合的输入签名；签名未变不重建封面需求。
+    pub(crate) want_sig: u64,
+    /// 队列结构版本；任何增删改/重排递增，供 want 签名使用。
+    pub(crate) queue_rev: u64,
+    /// 网格页当前筛选结果；只在曲库、文件夹或筛选变化时重建。
+    pub(crate) visible_albums: Vec<usize>,
+    pub(crate) visible_artists: Vec<usize>,
+    /// 设置页曲库统计；曲库或播放记录变化时重建，绘制只读。
+    pub(crate) stats: LibraryStats,
     pub(crate) cover_gen: u64,
     pub(crate) seq: usize,
 }
@@ -169,10 +200,6 @@ pub(crate) struct State {
     pub(crate) hover_nav_folder: Option<usize>,
     /// 专辑总览的显示顺序（列表行 = 它的下标）
     pub(crate) album_order: Vec<usize>,
-    /// 当前视图里实际出现的首字母（27 格：A-Z + #）。在 `refresh_order` 里一次算完。
-    /// 以前 `az_available` 每帧、每次 mousemove 都对着全库跑一遍拼音（每个汉字一次
-    /// `WideCharToMultiByte`），万首级下这是绘制线程最贵的一笔。
-    pub(crate) az: [bool; 27],
     pub(crate) scroll_list: f32,
     /// 目标值；绘制读上面那个（缓动后的当前位置），滚轮只写这两个。
     /// 分开存是为了「滚动跟手但不生硬」，同时命中测试和画面对得上。
@@ -188,6 +215,9 @@ pub(crate) struct State {
     pub(crate) tip_y: f32,
     pub(crate) scroll_hold: u32,
     pub(crate) hover_row: Option<usize>,
+    /// 搜索结果页悬停的歌手 / 专辑结果下标（已对应 artist_groups / s.albums）
+    pub(crate) hover_search_artist: Option<usize>,
+    pub(crate) hover_search_album: Option<usize>,
     /// 歌单总览页悬停的行（只有它在悬停时露出删除键）
     pub(crate) hover_pl: Option<usize>,
     /// 侧栏歌单列表项悬停（与总览页行分开，避免两个列表互相点亮）
@@ -240,11 +270,14 @@ pub(crate) struct State {
     /// text in the search box, and the query actually applied to the results
     pub(crate) search_input: String,
     pub(crate) search_query: String,
+    /// 查询词的小写切分结果，查询变化时生成一次，绘制/高亮只读。
+    pub(crate) search_terms: Vec<String>,
     /// 搜索命中表：命中一次就存下来，绘制/命中/滚轮都读这份，
     /// 不再每次 mousemove 都对全库重做 `to_lowercase` + 排序。
     pub(crate) search_hits: Vec<usize>,
-    /// hovered slot of the A-Z rail
-    pub(crate) hover_letter: Option<usize>,
+    /// 搜索结果里的歌手 / 专辑命中（搜索页分组展示，可点击进入详情）
+    pub(crate) search_artist_hits: Vec<usize>,
+    pub(crate) search_album_hits: Vec<usize>,
     /// row picked with a single click; double click plays it
     pub(crate) selected: Option<usize>,
     /// 关闭确认对话框是否打开
@@ -306,6 +339,16 @@ pub(crate) struct State {
     pub(crate) grid_filter: u8,
     /// 轻提示 / OSD 文本，到期由 TOAST_TIMER 清理
     pub(crate) toast: Option<String>,
+    /// 最近一条轻提示出现的时间戳（滑入动画用）
+    pub(crate) toast_at: u64,
+    /// 沉浸页歌词高亮过渡：上一句下标与切换时间
+    pub(crate) lrc_prev: i32,
+    pub(crate) lrc_seen: i32,
+    pub(crate) lrc_anim_at: u64,
+    /// 悬停状态最近一次变化的时间（悬停淡入过渡用）
+    pub(crate) hover_at: u64,
+    /// 触发本轮悬停动画的控件所属面板（旧值 | 新值），ticker 据此局部重绘。
+    pub(crate) hover_scope: u8,
     /// 右下角播放队列弹窗
     pub(crate) queue_open: bool,
     pub(crate) queue_scroll: f32,
@@ -322,6 +365,8 @@ pub(crate) struct State {
     pub(crate) scan: Option<ScanJob>,
     /// 扫描进行中被忽略的重扫请求（加文件夹 / 拖入）：本轮结束后自动补跑。
     pub(crate) pending_scan: Option<Vec<String>>,
+    /// 仅首次扫描完成时恢复上次队列；之后托盘保存的快照不能再被扫描结果触发恢复。
+    pub(crate) restore_queue_pending: bool,
     /// 一次性的状态提示（如音频设备断开）。显示在标题条，下一次成功起播时清除。
     pub(crate) notice: Option<String>,
     /// 设置页当前子页面：`0` = 根列表（一行一个设置项），其余是各自的独立页面
@@ -440,12 +485,63 @@ pub(crate) fn rebuild_albums(s: &mut State) {
     }
     // album indices may change after a rescan, but cover cache keys use
     // stable (normalized name, normalized artist) identities.
-    s.cache.failed.retain(|key| s.albums.iter().any(|a| a.key == key.0));
+    // 重扫会作废所有在途请求；不清理 pending 会让旧结果永远占住并发名额。
+    s.cache.pending.clear();
+    s.cache.failed.clear();
     s.cache.want.clear();
     s.cache.cover_gen += 1;
 }
 
 impl State {
+    /// 无窗口、无音频设备的状态实例，供队列/歌单/筛选等纯状态测试使用。
+    #[cfg(test)]
+    pub(crate) fn new_for_test() -> State {
+        State {
+            tracks: Vec::new(), alive: Vec::new(), albums: Vec::new(), folders: Vec::new(),
+            current: None, view: View::Library, order: Vec::new(),
+            artist_groups: Vec::new(), artist_grid: true, album_grid: true, hover_card: None,
+            hist_back: Vec::new(), hist_fwd: Vec::new(), accent_idx: 0,
+            device_rate: 0, device_ch: 0, playing: false,
+            rows: Vec::new(), row_y: Vec::new(), row_ord: Vec::new(), rows_h: 0.0,
+            hover_folder: None, hover_nav_folder: None, album_order: Vec::new(),
+            scroll_list: 0.0, scroll_list_t: 0.0, scroll_fade: 0.0, scroll_hold: 0,
+            scroll_hover: false, hover_prog: false, tip_x: 0.0, tip_y: 0.0,
+            hover_row: None, hover_nav: 0, hover_btn: 0, hover_search_artist: None,
+            hover_search_album: None, hover_pl: None, hover_side_pl: None, renaming: None,
+            ctx: None, ctx_kind: Default::default(), hover_ctx: None, pressed_ctx: None,
+            queue: Vec::new(), shuffle: Vec::new(), shuffle_pos: 0, play_mode: PlayMode::Loop,
+            folder_filter: None, search_input: String::new(), search_query: String::new(),
+            search_terms: Vec::new(), search_hits: Vec::new(), search_artist_hits: Vec::new(),
+            search_album_hits: Vec::new(), selected: None, last_click: None,
+            close_ask: false, close_remember: false, resume_ms: 0,
+            sel: BTreeSet::new(), sel_anchor: None, drag_slider: None, vol_before_mute: 0.8,
+            pressed_btn: 0, pressed_row: None, pressed_nav: 0, pressed_folder: None,
+            prog_prev: None, prog_hold_until: 0, list_view_h: 0.0, list_top_offset: 0.0,
+            cfg: config::Config::default(),
+            cache: Caches { cover_gen: 1, seq: 1, ..Default::default() },
+            lrc: Vec::new(), lrc_idx: -1, pl_filter: String::new(), pl_delete_ask: None,
+            hotkey_record: None, lyric_menu: false, grid_filter: 0, toast: None, toast_at: 0,
+            lrc_prev: -1, lrc_seen: -1, lrc_anim_at: 0, hover_at: 0, hover_scope: 0,
+            immersive: false, lrc_y: 0.0, anim: false, queue_open: false,
+            queue_scroll: 0.0, queue_scroll_t: 0.0, queue_hover: None, queue_pressed: None,
+            queue_selected: None, queue_drag: None, queue_drop: 0, scan: None,
+            pending_scan: None, restore_queue_pending: true, notice: None, settings_page: 0,
+            anim_page_at: 0, anim_pop_at: 0, press_scale: 1.0, press_from: 1.0,
+            press_at: 0, press_target: 1.0, scroll_list_from: 0.0, scroll_list_at: 0,
+            scroll_list_last: 0.0, queue_scroll_from: 0.0, queue_scroll_at: 0,
+            queue_scroll_last: 0.0,
+        }
+    }
+
+    /// 进入沉浸页的唯一状态入口：两个按钮和快捷键都走这里。
+    pub(crate) fn enter_immersive(&mut self) {
+        self.immersive = true;
+        self.lyric_menu = false;
+        self.queue_open = false;
+        self.lrc_y = -(self.lrc_idx.max(0) as f32) * crate::layout::LYR_SLOT;
+        self.hover_btn = 0;
+    }
+
     pub(crate) fn sel_clear(&mut self) {
         self.sel.clear();
         self.sel_anchor = None;
@@ -499,6 +595,11 @@ impl State {
         if live > 0 { live } else { self.resume_ms }
     }
 
+    /// 悬停淡入进度（0..1）：指针刚移到新控件时从 0 平滑过渡到 1。
+    pub(crate) fn hover_mix(&self) -> f32 {
+        crate::anim::progress(self.hover_at, crate::anim::now_ms(), crate::anim::D_TAP)
+    }
+
     pub(crate) fn dragging_volume(&self) -> bool {
         self.drag_slider == Some(SliderKind::Volume)
     }
@@ -538,6 +639,7 @@ impl State {
     /// Toast / OSD 轻提示：同一时刻只显示一条，过期由 `step_anim` 清理。
     pub(crate) fn toast_msg(&mut self, msg: impl Into<String>, ms: u64) {
         self.toast = Some(msg.into());
+        self.toast_at = crate::anim::now_ms();
         let hwnd = crate::l_hwnd();
         if !hwnd.is_null() {
             unsafe { winapi::um::winuser::SetTimer(hwnd, crate::TOAST_TIMER, ms as u32, None); }
@@ -601,6 +703,14 @@ impl State {
     /// 从队列里移除第 `i` 项。**不改变正在播放的曲目**——只是它不再属于待播序列。
     fn chase(cur: &mut f32, from: &mut f32, at: &mut u64, last: &mut f32,
              target: f32, now: u64, dur: u32) -> bool {
+        // 位置已经到位时不能仅因目标值与上次不同就启动一轮空动画：
+        // 滚轮写入目标后位置也同步到位，之前每次滚轮都会白跑 220ms 的 60Hz 全窗重绘。
+        if (target - *cur).abs() <= 0.001 {
+            *cur = target;
+            *from = target;
+            *last = target;
+            return false;
+        }
         if (target - *last).abs() > 0.0001 {
             *from = *cur;
             *at = now;
@@ -608,7 +718,11 @@ impl State {
         }
         let p = crate::anim::progress(*at, now, dur);
         *cur = *from + (target - *from) * p;
-        p < 1.0
+        if p >= 1.0 {
+            *cur = target;
+            return false;
+        }
+        true
     }
 
     /// 每帧推进一步缓动；返回 true 表示动画还没停，ticker 要继续叫醒。
@@ -619,7 +733,8 @@ impl State {
 
         // ---- 统一动效（§2.3.3）：时间驱动，不受帧率影响 ------------------
         // 按压反馈：按下时目标 0.97，松手回 1.0
-        let target = if self.pressed_btn != 0 { 0.97 } else { 1.0 };
+        // 按压缩放只有播放键读取；其他按钮按下只需即时样式，不该启动一组 60Hz 帧。
+        let target = if self.pressed_btn == crate::ui::ids::PLAY { 0.97 } else { 1.0 };
         if (target - self.press_target).abs() > 0.001 {
             self.press_from = self.press_scale;
             self.press_at = now;
@@ -632,6 +747,9 @@ impl State {
         }
         // 页面切换 / 浮层进入的淡入还没跑完时也要继续重绘
         if crate::anim::raw_progress(self.anim_page_at, now, crate::anim::D_PAGE) < 1.0 {
+            busy = true;
+        }
+        if crate::anim::raw_progress(self.hover_at, now, crate::anim::D_TAP) < 1.0 {
             busy = true;
         }
         if crate::anim::raw_progress(self.anim_pop_at, now, crate::anim::D_POP) < 1.0 {
@@ -654,7 +772,20 @@ impl State {
         let lyr_target = -(self.lrc_idx.max(0) as f32) * crate::layout::LYR_SLOT;
         if !self.immersive {
             self.lrc_y = lyr_target;
+            self.lrc_seen = self.lrc_idx;
+            self.lrc_prev = self.lrc_idx;
+            self.lrc_anim_at = 0;
         } else {
+            if self.lrc_idx != self.lrc_seen {
+                self.lrc_prev = self.lrc_seen;
+                self.lrc_seen = self.lrc_idx;
+                self.lrc_anim_at = now;
+            }
+            if self.lrc_prev != self.lrc_idx
+                && crate::anim::raw_progress(self.lrc_anim_at, now, crate::anim::D_LYRIC) < 1.0
+            {
+                busy = true;
+            }
             let d = lyr_target - self.lrc_y;
             if d.abs() > 0.4 {
                 self.lrc_y += d * 0.15;
@@ -674,6 +805,43 @@ impl State {
             busy = true;
         }
         busy
+    }
+
+    /// 当前仍在进行的动画实际会改到哪些区域。ticker 据此局部失效，
+    /// 不再因为“有动画”就把整窗 60Hz 重画。
+    pub(crate) fn anim_scope(&self, now: u64) -> u8 {
+        use crate::ticker::*;
+        let mut m = 0u8;
+        if crate::anim::raw_progress(self.anim_page_at, now, crate::anim::D_PAGE) < 1.0 {
+            m |= DIRTY_MAIN;
+        }
+        if crate::anim::raw_progress(self.anim_pop_at, now, crate::anim::D_POP) < 1.0 {
+            m |= DIRTY_QUEUE;
+        }
+        if crate::anim::raw_progress(self.hover_at, now, crate::anim::D_TAP) < 1.0 {
+            m |= if self.hover_scope == 0 {
+                if self.immersive { DIRTY_IMM }
+                else { DIRTY_MAIN | DIRTY_TITLE | DIRTY_SIDE | DIRTY_BAR }
+            } else { self.hover_scope };
+        }
+        if (self.press_scale - self.press_target).abs() > 0.001
+            || self.press_target != 1.0 {
+            m |= if self.immersive { DIRTY_IMM } else { DIRTY_MAIN | DIRTY_BAR };
+        }
+        if (self.scroll_list - self.scroll_list_t).abs() > 0.001 {
+            m |= DIRTY_MAIN;
+            if self.queue_open { m |= DIRTY_QUEUE; }
+        } else if self.scroll_fade > 0.0 || self.scroll_hold > 0 {
+            m |= DIRTY_SCROLL;
+        }
+        if (self.queue_scroll - self.queue_scroll_t).abs() > 0.001 {
+            m |= DIRTY_QUEUE;
+        }
+        if self.immersive
+            && crate::anim::raw_progress(self.lrc_anim_at, now, crate::anim::D_LYRIC) < 1.0 {
+            m |= DIRTY_IMM;
+        }
+        m
     }
 
     /// 列表滚轮：**立即到位**，不做缓动。
@@ -795,18 +963,12 @@ pub(crate) fn first_letter(s: &str) -> char {
     '#'
 }
 
-/// 首字母 → A-Z 栏的下标（A..Z = 0..25，其余一律进 `#`）。
-fn letter_slot(c: char) -> usize {
-    match c {
-        'A'..='Z' => (c as u8 - b'A') as usize,
-        _ => 26,
-    }
-}
-
 /// 封面源判定：0 = 无内嵌图，超过上限的不解码（防止坏标签撑爆内存）。
+#[cfg(test)]
 fn usable_cover(len: u32, max: u32) -> bool { len > 0 && len <= max }
 
 /// 在一张专辑的曲目里找第一首可用封面的下标；全都没有就返回 None。
+#[cfg(test)]
 fn first_cover_index(lens: &[u32], max: u32) -> Option<usize> {
     lens.iter().position(|&len| usable_cover(len, max))
 }
@@ -814,6 +976,70 @@ fn first_cover_index(lens: &[u32], max: u32) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_track(path: &str, title: &str, artist: &str, duration: u32, cover: u32) -> Track {
+        Track {
+            path: path.into(), title: title.into(), artist: artist.into(),
+            album: "专辑".into(), duration, cover_offset: 0, cover_len: cover,
+            album_idx: 0, gain: 0.0, rate: 44100, bits: 16, py: String::new(), size: 1024,
+        }
+    }
+
+    fn seeded_state() -> State {
+        let mut s = State::new_for_test();
+        s.push_track(test_track("C:/m/a.flac", "A", "甲", 100, 4096));
+        s.push_track(test_track("C:/m/b.mp3", "B", "甲", 200, 0));
+        s.push_track(test_track("C:/m/c.wav", "C", "乙", 300, 100));
+        rebuild_albums(&mut s);
+        s.refresh_order();
+        s
+    }
+
+    #[test]
+    fn derived_cache_tracks_coverage_and_volumes() {
+        let s = seeded_state();
+        assert_eq!(s.cache.stats.lossless, vec![true, false, true]);
+        assert_eq!(s.cache.stats.folder_bytes.get("C:/m"), Some(&3072));
+        assert_eq!(s.cache.stats.artist_secs, vec![300, 300]);
+        assert!(s.cache.stats.artist_has_cover[0]);
+        assert!(s.cache.stats.album_covers[0].is_some());
+    }
+
+    #[test]
+    fn grid_filter_uses_precomputed_flags_without_rescanning() {
+        let mut s = seeded_state();
+        s.push_track(test_track("C:/m/d.mp3", "D", "丙", 50, 0));
+        rebuild_albums(&mut s);
+        s.refresh_order();
+        s.grid_filter = 2;
+        s.rebuild_grid_filter();
+        assert_eq!(s.album_order.len(), 3);
+        assert_eq!(s.cache.visible_albums.len(), 2);
+        s.grid_filter = 1;
+        s.rebuild_grid_filter();
+        assert_eq!(s.cache.visible_albums.len(), 2);
+        assert_eq!(s.cache.visible_artists.len(), 2);
+    }
+
+    #[test]
+    fn queue_mutations_maintain_shuffle_and_remaining_time() {
+        let mut s = seeded_state();
+        s.queue = vec![0, 1, 2];
+        s.current = Some(1);
+        s.shuffle = vec![2, 1, 0];
+        s.shuffle_pos = 1;
+        s.queue_remove(2);
+        assert_eq!(s.queue, vec![0, 1]);
+        assert_eq!(s.shuffle, vec![1, 0]);
+        assert_eq!(s.cache.stats.queue_rest_secs, 200);
+        let added = s.queue_append_unique(&[1, 2, 2]);
+        assert_eq!(added, 1);
+        assert_eq!(s.queue, vec![0, 1, 2]);
+        assert_eq!(s.shuffle.len(), s.queue.len());
+        s.queue_clear();
+        assert!(s.queue.is_empty() && s.shuffle.is_empty());
+        assert_eq!(s.cache.stats.queue_rest_secs, 0);
+    }
 
     #[test]
     fn usable_cover_rejects_empty_and_oversized_tags() {
@@ -869,7 +1095,25 @@ mod tests {
         assert_eq!(norm_artist("&"), "未知艺术家");
     }
 
-    /// A-Z 桶必须忽略前导标点，否则《开不了口》会落到 '#'。
+    /// 滚动位置已经等于目标时，不能再返回“忙”去叫醒 60Hz ticker。
+    #[test]
+    fn chase_at_target_is_idle() {
+        let (mut cur, mut from, mut at, mut last) = (120.0, 0.0, 0, 0.0);
+        assert!(!State::chase(&mut cur, &mut from, &mut at, &mut last, 120.0, 1_000, 220));
+        assert_eq!((cur, from, at, last), (120.0, 120.0, 0, 120.0));
+    }
+
+    #[test]
+    fn chase_reaches_target_without_overshoot() {
+        let (mut cur, mut from, mut at, mut last) = (0.0, 0.0, 0, 0.0);
+        assert!(State::chase(&mut cur, &mut from, &mut at, &mut last, 100.0, 1_100, 220));
+        assert!(State::chase(&mut cur, &mut from, &mut at, &mut last, 100.0, 1_210, 220));
+        assert!(cur > 0.0 && cur < 100.0);
+        assert!(!State::chase(&mut cur, &mut from, &mut at, &mut last, 100.0, 2_000, 220));
+        assert_eq!(cur, 100.0);
+    }
+
+    /// 排序桶必须忽略前导标点，否则《开不了口》会落到 '#'。
     #[test]
     fn first_letter_skips_leading_punctuation() {
         assert_eq!(first_letter("Alone"), 'A');
@@ -879,13 +1123,5 @@ mod tests {
         assert_eq!(first_letter("开不了口"), first_letter("《开不了口》"));
         // 中文走拼音首字母：与首个汉字的桶一致
         assert_eq!(first_letter("安静"), first_letter("安"));
-    }
-
-    #[test]
-    fn letter_slot_maps_non_letters_to_hash() {
-        assert_eq!(letter_slot('A'), 0);
-        assert_eq!(letter_slot('Z'), 25);
-        assert_eq!(letter_slot('#'), 26);
-        assert_eq!(letter_slot('爱'), 26);
     }
 }

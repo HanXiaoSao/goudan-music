@@ -8,7 +8,7 @@ use crate::audio::Audio;
 use crate::layout::{rect_hit, Layout, LYR_SLOT};
 use crate::render::cover::Cover;
 use crate::render::elevate::{elevate, Level};
-use crate::render::gfx::{COVER_PX, GdipCreateFromHDC, GdipDeleteGraphics, GdipDrawImageRectRect, GdipSetInterpolationMode, ellipsize, fill_rect_gdi, fill_round, fill_round_grad, draw_icon, clip_begin, clip_end, label, text_center_y, text_right_center_y, text_w};
+use crate::render::gfx::{COVER_PX, GdipCreateFromHDC, GdipDeleteGraphics, GdipDrawImageRectRect, GdipSetInterpolationMode, ellipsize, fill_rect_gdi_raw, fill_round, fill_round_grad, fill_round_grad_v, draw_icon, clip_begin, clip_end, label, text_center_y, text_w};
 use crate::state::State;
 use crate::theme::scale::*;
 use crate::theme::{argb, blend, ga, rgb, th};
@@ -28,11 +28,14 @@ pub(crate) struct ImmBg {
     pub(crate) w: i32,
     pub(crate) h: i32,
     pub(crate) key: usize,
+    /// 模糊后的封面主色（用于很淡的色调叠加）
+    pub(crate) tint: (u8, u8, u8),
 }
 
 impl Default for ImmBg {
     fn default() -> Self {
-        Self { dc: ptr::null_mut(), bmp: ptr::null_mut(), old: ptr::null_mut(), w: 0, h: 0, key: 0 }
+        Self { dc: ptr::null_mut(), bmp: ptr::null_mut(), old: ptr::null_mut(), w: 0, h: 0, key: 0,
+               tint: (0, 0, 0) }
     }
 }
 
@@ -100,7 +103,7 @@ impl ImmBg {
         let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, ptr::null_mut(), 0);
         if bmp.is_null() || bits.is_null() { DeleteDC(dc); return; }
         let old = SelectObject(dc, bmp as HGDIOBJ);
-        *self = ImmBg { dc, bmp, old, w, h, key };
+        *self = ImmBg { dc, bmp, old, w, h, key, tint: (0, 0, 0) };
 
         // paint the cover into the small surface, then blur it in place
         if let Some(c) = cover {
@@ -116,7 +119,7 @@ impl ImmBg {
                 GdipDeleteGraphics(g);
             }
         } else {
-            fill_rect_gdi(dc, 0, 0, w, h, crate::theme::c_bg());
+            fill_rect_gdi_raw(dc, 0, 0, w, h, crate::theme::c_bg());
         }
 
         let n = (w as usize) * (h as usize);
@@ -130,6 +133,16 @@ impl ImmBg {
             box_blur(&tmp, &mut buf, w as usize, h as usize, r, false);
         }
         ptr::copy_nonoverlapping(buf.as_ptr() as *const u8, bits as *mut u8, n * 4);
+        // 统计平均色作为淡色调（BGRA 小端）
+        if n > 0 {
+            let (mut tr, mut tg, mut tb) = (0u64, 0u64, 0u64);
+            for &c in &buf {
+                tb += (c & 0xFF) as u64;
+                tg += ((c >> 8) & 0xFF) as u64;
+                tr += ((c >> 16) & 0xFF) as u64;
+            }
+            self.tint = ((tr / n as u64) as u8, (tg / n as u64) as u8, (tb / n as u64) as u8);
+        }
     }
 
     pub(crate) unsafe fn paint(&self, dst: HDC, w: i32, h: i32) {
@@ -164,9 +177,21 @@ pub(crate) unsafe fn draw_immersive(g: *mut c_void, hdc: HDC, bb: HDC, s: &State
     let dark = crate::theme::is_dark();
     let cover = s.current.and_then(|ti| s.track_cover(ti));
     imm.ensure(bb, (w / 4.0) as i32, (h / 4.0) as i32, cover);
-    imm.paint(bb, w as i32, h as i32);
+    let sc = crate::platform::ui_scale();
+    imm.paint(bb, (w * sc).round() as i32, (h * sc).round() as i32);
     let th = th();
     fill_round(g, 0.0, 0.0, w, h, 0.0, argb(th.scrim, th.scrim_rgb.0, th.scrim_rgb.1, th.scrim_rgb.2));
+    // 上下暗角：让中间歌词区更透气、顶栏与底部控件区更稳
+    if dark {
+        fill_round_grad_v(g, 0.0, 0.0, w, h * 0.34, 0.0, argb(86, 0, 0, 0), argb(0, 0, 0, 0));
+        fill_round_grad_v(g, 0.0, h * 0.66, w, h * 0.34, 0.0, argb(0, 0, 0, 0), argb(96, 0, 0, 0));
+    } else {
+        fill_round_grad_v(g, 0.0, h * 0.66, w, h * 0.34, 0.0, argb(0, 255, 255, 255), argb(40, 255, 255, 255));
+    }
+    // 封面主色淡色调：避免强模糊后背景发灰发闷
+    let (tr, tg, tb) = imm.tint;
+    fill_round_grad(g, 0.0, 0.0, w, h, 0.0, argb(if dark { 30 } else { 18 }, tr, tg, tb),
+                    argb(0, tr, tg, tb));
 
     // 左上返回
     let b = l.imm_back_btn();
@@ -232,9 +257,12 @@ pub(crate) unsafe fn draw_immersive(g: *mut c_void, hdc: HDC, bb: HDC, s: &State
     let (nx, ny) = l.imm_next_c();
     draw_icon(g, hdc, Icon::Prev, pvx, pvy, 21.0, ink_icon(0.95));
     draw_icon(g, hdc, Icon::Next, nx, ny, 21.0, ink_icon(0.95));
-    fill_round(g, pcx - 26.0, pcy - 26.0, 52.0, 52.0, 26.0, ga(255, (255, 255, 255)));
+    let ps = if s.pressed_btn == ids::PLAY { s.press_scale.clamp(0.9, 1.0) } else { 1.0 };
+    let pr = 26.0 * ps;
+    fill_round(g, pcx - pr, pcy - pr, pr * 2.0, pr * 2.0, pr, ga(255, (255, 255, 255)));
     draw_icon(g, hdc, if playing { Icon::Pause } else { Icon::Play },
-              pcx + if playing { 0.0 } else { 1.0 }, pcy, 23.0, ga(255, (0x15, 0x12, 0x1F)));
+              pcx + if playing { 0.0 } else { 1.0 }, pcy, 23.0 * ps,
+              ga(255, (0x15, 0x12, 0x1F)));
 
     // 进度
     let total = s.current.and_then(|i| s.tracks.get(i)).map(|t| t.duration).unwrap_or(0);
@@ -250,15 +278,17 @@ pub(crate) unsafe fn draw_immersive(g: *mut c_void, hdc: HDC, bb: HDC, s: &State
     if pct > 0.0 {
         fill_round(g, px, ty, pw * pct, trk_h, trk_h * 0.5, track_fg);
     }
-    // 设计稿 `.imm-progress .k{opacity:0}`，仅悬停显示，并带一点投影
+    // 设计稿 `.imm-progress .k{opacity:0}`，仅悬停显示，并带一点投影；拖动时旋钮更大
     if hot {
         let kx = px + pw * pct;
-        fill_round(g, kx - 5.5, ty + trk_h * 0.5 - 5.5, 11.0, 11.0, 5.5, argb(26, 0, 0, 0));
-        fill_round(g, kx - 4.5, ty + trk_h * 0.5 - 4.5, 9.0, 9.0, 4.5, track_fg);
+        let kr = if s.dragging_immersive_progress() { 5.5 } else { 4.5 };
+        fill_round(g, kx - kr - 1.0, ty + trk_h * 0.5 - kr - 1.0,
+                   (kr + 1.0) * 2.0, (kr + 1.0) * 2.0, kr + 1.0, argb(26, 0, 0, 0));
+        fill_round(g, kx - kr, ty + trk_h * 0.5 - kr, kr * 2.0, kr * 2.0, kr, track_fg);
     }
-    text_center_y(hdc, &format!("{}:{:02}", elapsed / 60, elapsed % 60),
+    crate::render::gfx::label_num_center(hdc, &format!("{}:{:02}", elapsed / 60, elapsed % 60),
                   px - 40.0, py + 1.5, ink(0.66), F_10, W_REG);
-    text_right_center_y(hdc, &format!("{}:{:02}", total / 60, total % 60),
+    crate::render::gfx::label_num_center(hdc, &format!("{}:{:02}", total / 60, total % 60),
                         px + pw + 40.0, py + 1.5, ink(0.66), F_10, W_REG);
 
     // 歌词列（顶部比原来多留 200px 空白，整体垂直中心随之下移）
@@ -277,16 +307,35 @@ pub(crate) unsafe fn draw_immersive(g: *mut c_void, hdc: HDC, bb: HDC, s: &State
         let bot_i = ((((bottom - mid_y - s.lrc_y) / LYR_SLOT).ceil() as i32) + 1)
             .min(s.lrc.len() as i32 - 1);
         let display = s.cfg.lyrics_display;
+        let now = crate::anim::now_ms();
+        let anim_p = crate::anim::progress(s.lrc_anim_at, now, crate::anim::D_LYRIC);
         for i in top_i..=bot_i {
             let y = mid_y + i as f32 * LYR_SLOT + s.lrc_y;
             if y < top || y > bottom { continue; }
             let diff = (i - s.lrc_idx).abs();
             // 未选中行提高可见度：深色/浅色下都保持清晰层次，不再低到看不见
-            let (size, weight, alpha) = match diff {
+            let (mut size, weight, mut alpha) = match diff {
                 0 => (F_LYRIC_CUR, W_BOLD, 1.0),
                 1 => (F_LYRIC_NEAR, W_REG, 0.90),
                 _ => (F_LYRIC, W_REG, 0.70),
             };
+            // 当前句切换时：新句由 17px 放大到 23px，旧句缩小回落
+            if s.lrc_prev != s.lrc_idx && anim_p < 1.0 {
+                if i == s.lrc_idx {
+                    let from = F_LYRIC_NEAR as f32;
+                    size = (from + (F_LYRIC_CUR as f32 - from) * anim_p).round() as i32;
+                    alpha = 0.90 + 0.10 * anim_p;
+                } else if i == s.lrc_prev {
+                    let to = F_LYRIC_NEAR as f32;
+                    size = (F_LYRIC_CUR as f32 + (to - F_LYRIC_CUR as f32) * anim_p).round() as i32;
+                    alpha = 1.0 - 0.10 * anim_p;
+                }
+            }
+            // 歌词区上下边缘渐隐，避免滚动时文字被硬切断
+            let edge = ((y - top).min(bottom - y) / 56.0).clamp(0.0, 1.0);
+            let edge = edge * edge * (3.0 - 2.0 * edge);
+            alpha *= edge;
+            if alpha <= 0.02 { continue; }
             let item = &s.lrc[i as usize];
             // 0 原文 / 1 双语 / 2 翻译：译文缺失时退回原文，不会空行
             let (main, sub) = match display {
@@ -304,7 +353,7 @@ pub(crate) unsafe fn draw_immersive(g: *mut c_void, hdc: HDC, bb: HDC, s: &State
                 let sub = ellipsize(hdc, sub, sub_size, W_REG, lw.max(80.0) as i32);
                 let sw = text_w(hdc, &sub, sub_size, W_REG) as f32;
                 text_center_y(hdc, &sub, lx + lw * 0.5 - sw * 0.5, y + 14.0,
-                              ink((alpha * 0.88).max(0.60)), sub_size, W_REG);
+                              ink((alpha * 0.88).max(0.02)), sub_size, W_REG);
             } else {
                 let tw = text_w(hdc, &main, size, weight) as f32;
                 text_center_y(hdc, &main, lx + lw * 0.5 - tw * 0.5, y,
@@ -326,8 +375,8 @@ unsafe fn draw_lyric_menu(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let (x, y) = (r.left as f32, r.top as f32);
     let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
     elevate(g, x, y, w, h, R_MD, Level::Card);
-    fill_round(g, x, y, w, h, R_MD, crate::theme::g_panel());
-    crate::ui::widgets::stroke_round(g, x, y, w, h, R_MD, crate::theme::g_line());
+    fill_round_grad_v(g, x, y, w, h, R_MD, crate::theme::g_card_top(), crate::theme::g_card_bottom());
+    crate::ui::widgets::stroke_round(g, x, y, w, h, R_MD, crate::theme::g_line2());
     let labels = ["原文", "双语", "翻译"];
     for (i, txt) in labels.iter().enumerate() {
         let it = l.imm_lyric_menu_item(i);
@@ -336,11 +385,12 @@ unsafe fn draw_lyric_menu(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
         let cy = iy + ih * 0.5;
         let on = s.cfg.lyrics_display as usize == i;
         let hot = s.hover_btn == ids::LYRIC_OPT_BASE + i as u8;
-        if hot {
-            fill_round(g, ix, iy, iw, ih, R_SM, crate::theme::g_hover_bg());
+        if hot || on {
+            fill_round(g, ix, iy, iw, ih, R_SM,
+                       if on { crate::theme::th().accent_soft } else { crate::theme::g_hover_bg() });
         }
         if on {
-            fill_round(g, ix + 8.0, cy - 2.5, 5.0, 5.0, 2.5, crate::theme::g_accent());
+            fill_round(g, ix + 4.0, cy - 8.0, 3.0, 16.0, 1.5, crate::theme::g_accent());
         }
         let tc = if on {
             crate::theme::c_accent()
@@ -349,7 +399,7 @@ unsafe fn draw_lyric_menu(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
         } else {
             crate::theme::c_text2()
         };
-        label(hdc, txt, ix + 20.0, cy, iw - 26.0, tc, F_SM,
+        label(hdc, txt, ix + 14.0, cy, iw - 18.0, tc, F_SM,
               if on { W_SEMI } else { W_REG });
     }
 }

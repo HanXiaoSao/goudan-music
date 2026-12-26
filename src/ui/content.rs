@@ -1,4 +1,4 @@
-//! 内容区：页面分派、库头、空态、A-Z 索引、命中。
+//! 内容区：页面分派、库头、空态、命中。
 use winapi::ctypes::c_void;
 use winapi::shared::windef::HDC;
 
@@ -69,7 +69,6 @@ unsafe fn draw_all_songs(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let view_h = l.list_view_h(View::AllSongs);
     library::draw_song_table(g, hdc, s, l, table_top, view_h, list_row_h(),
         &s.order, false, "还没有音乐，点左下角「设置」添加文件夹");
-    draw_az_rail(g, hdc, s, l, View::AllSongs);
     draw_locate(g, hdc, s, l);
 }
 
@@ -79,6 +78,8 @@ pub(crate) unsafe fn draw_empty_state(g: *mut c_void, hdc: HDC, s: &State, l: &L
                                       title: &str, hint: &str, show_add: bool) {
     let mid = l.main_y + l.main_h * 0.5;
     let cx = l.main_x + l.main_w * 0.5;
+    let (ctop, ch) = if show_add { (mid - 150.0, 290.0) } else { (mid - 132.0, 208.0) };
+    widgets::card(g, cx - 185.0, ctop, 370.0, ch, R_2XL);
     fill_round(g, cx - 34.0, mid - 126.0, 68.0, 68.0, 34.0, ga(th().chip_a, th().t1));
     draw_icon(g, hdc, Icon::Music, cx, mid - 92.0, 28.0, g_text2());
     let tw = crate::render::gfx::text_w(hdc, title, F_3XL, W_SEMI) as f32;
@@ -92,62 +93,6 @@ pub(crate) unsafe fn draw_empty_state(g: *mut c_void, hdc: HDC, s: &State, l: &L
                     s.pressed_btn == ids::ADD_FOLDER);
 }
 
-
-/// A-Z 索引栏。
-pub(crate) const AZ_LETTERS: [&str; 27] = [
-    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P",
-    "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "#",
-];
-
-pub(crate) fn az_available(s: &State) -> [bool; 27] { s.az }
-
-pub(crate) unsafe fn draw_az_rail(g: *mut c_void, hdc: HDC, s: &State, l: &Layout, view: View) {
-    if !s.cfg.show_az { return; }
-    if matches!(view, View::Queue | View::Settings | View::Playlists
-                    | View::Playlist(_) | View::PlaylistAdd(_) | View::Artists
-                    | View::Albums | View::Artist(_) | View::Album(_)) {
-        return;
-    }
-    let avail = az_available(s);
-    let area = l.az_area(view);
-    let n = AZ_LETTERS.len();
-    let h = (area.bottom - area.top) as f32;
-    if h < 120.0 { return; }
-    let slot_h = h / n as f32;
-    let size = if slot_h >= 15.0 { 11 } else if slot_h >= 12.0 { 10 } else { 9 };
-    let step = if slot_h < 9.0 { 2 } else { 1 };
-    let at = s.letter_at_scroll(l);
-    let mut i = 0;
-    while i < n {
-        let slot = l.az_slot(area, i, n);
-        let hot = s.hover_letter == Some(i) && avail[i];
-        let current = at == Some(i) && avail[i];
-        let col = if !avail[i] { c_mute() } else if hot || current { c_text() } else { c_mute() };
-        let label_s = AZ_LETTERS[i];
-        let weight = if hot { W_SEMI } else if current { W_MED } else { W_REG };
-        let tw = crate::render::gfx::text_w(hdc, label_s, size, weight) as f32;
-        text_center_y(hdc, label_s, (slot.left + slot.right) as f32 * 0.5 - tw * 0.5,
-                      (slot.top + slot.bottom) as f32 * 0.5, col, size, weight);
-        i += step;
-    }
-    let _ = g;
-}
-
-pub(crate) fn az_jump(s: &mut State, l: &Layout, idx: usize) {
-    let target = AZ_LETTERS[idx].chars().next().unwrap_or('#');
-    if s.view == View::Albums {
-        let Some(slot) = s.album_order.iter().position(|&ai| s.album_letter(ai) == target) else {
-            return;
-        };
-        let max = (s.album_order.len() as f32 * l.row_h
-            - l.list_view_h(View::Albums)).max(0.0);
-        s.jump_list(slot as f32 * l.row_h, max);
-        return;
-    }
-    let Some(row) = s.row_of_letter(target) else { return };
-    let max = (s.rows_h - l.list_view_h(s.view)).max(0.0);
-    s.jump_list(s.row_top(row), max);
-}
 
 /// 右下角定位当前曲目（小按钮，悬浮出现）。
 pub(crate) unsafe fn draw_locate(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
@@ -237,6 +182,10 @@ pub(crate) fn hit_mode(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -> bo
             return true;
         }
         if rect_hit(&l.detail_btn(1), x, y) {
+            h.btn = ids::DETAIL_SHUFFLE;
+            return true;
+        }
+        if rect_hit(&l.detail_btn(2), x, y) {
             h.btn = ids::DETAIL_ADD_PL;
             return true;
         }
@@ -256,25 +205,6 @@ pub(crate) fn hit_search(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -> 
     crate::ui::search::hit_search(s, l, x, y, h)
 }
 
-pub(crate) fn hit_az(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -> bool {
-    if !s.cfg.show_az { return false; }
-    if matches!(s.view, View::Queue | View::Playlists | View::Playlist(_)
-                    | View::PlaylistAdd(_) | View::Artists | View::Albums
-                    | View::Artist(_) | View::Album(_) | View::Library) {
-        return false;
-    }
-    let area = l.az_area(s.view);
-    let h_px = (area.bottom - area.top) as f32;
-    if h_px > 200.0 && x >= area.left as f32 - 3.0 && x <= area.right as f32
-        && y >= area.top as f32 && y < area.bottom as f32 {
-        let n = AZ_LETTERS.len();
-        let i = (((y - area.top as f32) / (h_px / n as f32)) as usize).min(n - 1);
-        if az_available(s)[i] { h.letter = Some(i); }
-        return true;
-    }
-    false
-}
-
 pub(crate) fn hit_locate(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) {
     if s.view == View::AllSongs && s.current.is_some() && rect_hit(&l.locate_btn(), x, y) {
         h.btn = ids::LOCATE;
@@ -284,8 +214,9 @@ pub(crate) fn hit_locate(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) {
 /// 当前页面的滚动上限：绘制、命中、滚轮共用同一份公式。
 pub(crate) fn scroll_max(s: &State, l: &Layout) -> f32 {
     if !s.search_query.is_empty() {
-        let n = s.search_results().len();
-        return (n as f32 * l.row_h - l.list_view_h(View::AllSongs)).max(0.0);
+        let sl = l.search_layout(s.search_artist_hits.len(),
+                                 s.search_album_hits.len(), s.search_hits.len());
+        return (sl.end_y - (l.main_y + l.main_h - 12.0)).max(0.0);
     }
     match s.view {
         View::Settings => crate::ui::settings::max_scroll(s, l),
@@ -332,17 +263,25 @@ pub(crate) fn hit_rows(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) {
         if y < area_top || y > l.main_y + l.main_h { return; }
         if grid {
             let cell_h = l.grid_cell_h(cols, artists);
-            for (i, &target) in order.iter().enumerate().take(n) {
-                let cell = l.grid_cell(i, cols, scroll, artists);
-                // 角标优先：点角标 = 直接播放，点卡片其余部分 = 进详情。
-                // 两者若不做区分，进详情和播放就永远分不开。
-                if rect_hit(&l.grid_badge(cell, artists), x, y) {
-                    h.card_play = Some(target);
-                    return;
+            // 按行列直接定位，不再从第一张卡片扫到末尾。
+            let cell_w = l.grid_cell_w(cols);
+            let gx = x - l.content_left();
+            let gy = y - area_top + scroll;
+            if gx >= 0.0 && gy >= 0.0 {
+                let col = (gx / (cell_w + 16.0)).floor() as usize;
+                let row = (gy / (cell_h + 20.0)).floor() as usize;
+                let i = row.saturating_mul(cols).saturating_add(col);
+                if col < cols && i < n {
+                    let cell = l.grid_cell(i, cols, scroll, artists);
+                    let target = order[i];
+                    if rect_hit(&l.grid_badge(cell, artists), x, y) {
+                        h.card_play = Some(target);
+                        return;
+                    }
+                    let rect_i = rect(cell.left as f32, cell.top as f32,
+                                      (cell.right - cell.left) as f32, cell_h);
+                    if rect_hit(&rect_i, x, y) { h.card_idx = Some(target); return; }
                 }
-                let rect_i = rect(cell.left as f32, cell.top as f32,
-                                  (cell.right - cell.left) as f32, cell_h);
-                if rect_hit(&rect_i, x, y) { h.card_idx = Some(target); return; }
             }
         } else {
             let rh = card_row_h();
@@ -365,15 +304,9 @@ pub(crate) fn hit_rows(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) {
         let scroll = s.scroll_list.clamp(0.0, max).round();
         let qc = l.queue_cols();
         if y >= top && y < l.main_y + l.main_h {
-            let rel = y - top + scroll;
-            if rel >= 0.0 && rel < n as f32 * row_h {
-                let i = (rel / row_h) as usize;
-                // 移除键命中区 = 行尾图标周围 20px，与绘制同源
-                if (x - qc.rm_cx).abs() <= 20.0 {
-                    h.queue_remove = Some(i);
-                } else {
-                    h.row = Some(i);
-                }
+            if let Some((i, remove)) = crate::ui::queue::hit_row(
+                top, row_h, scroll, n, x, y, qc.rm_cx, 20.0) {
+                if remove { h.queue_remove = Some(i); } else { h.row = Some(i); }
             }
         }
         return;

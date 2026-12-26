@@ -46,7 +46,6 @@ pub(crate) enum Icon {
     Drag,
     Locate,
     Loop,
-    Wave,
     Info,
     Headphone,
     Palette,
@@ -91,12 +90,11 @@ impl Icon {
             Icon::Drag => 0xE784,
             Icon::Locate => 0xE81D,
             Icon::Loop => 0xE8EE, // 别名：RepeatAll
-            Icon::Wave => 0xE9E9,
             Icon::Info => 0xE946,
             Icon::Headphone => 0xE7F6,
             Icon::Palette => 0xE790,
             Icon::Expand => 0xE740,
-            Icon::Lyric => 0xE8A1,
+            Icon::Lyric => 0xE7BC,
         }
     }
 
@@ -112,7 +110,7 @@ impl Icon {
             Icon::Locate => Some(0xE707),
             Icon::Headphone => Some(0xE95B),
             Icon::Expand => Some(0xE92D),
-            Icon::Lyric => Some(0xE8C4),
+            Icon::Lyric => Some(0xE8A1),
             _ => None,
         }
     }
@@ -123,7 +121,7 @@ mod tests {
     use super::*;
 
     /// 所有变体清单：新增/删除变体时同步这里，防止漏登记码位。
-    const ALL: [Icon; 39] = [
+    const ALL: [Icon; 38] = [
         Icon::Home, Icon::Person, Icon::Disc, Icon::Music, Icon::Playlist,
         Icon::Folder, Icon::Search, Icon::Gear, Icon::Moon,
         Icon::Sun, Icon::Minimize, Icon::Maximize, Icon::Restore, Icon::Close,
@@ -131,8 +129,7 @@ mod tests {
         Icon::Pause, Icon::Prev, Icon::Next, Icon::Volume, Icon::Mute,
         Icon::RepeatAll, Icon::RepeatOne, Icon::Shuffle, Icon::Plus,
         Icon::Trash, Icon::Grid, Icon::List, Icon::Drag, Icon::Locate, Icon::Loop,
-        Icon::Wave, Icon::Info, Icon::Headphone, Icon::Palette, Icon::Expand,
-        Icon::Lyric,
+        Icon::Info, Icon::Headphone, Icon::Palette, Icon::Expand, Icon::Lyric,
     ];
 
     #[test]

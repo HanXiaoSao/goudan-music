@@ -37,7 +37,7 @@ fn pages() -> [(u8, &'static str, Icon); 5] {
         (PAGE_LIBRARY, "媒体库", Icon::Folder),
         (PAGE_LOOK, "外观", Icon::Palette),
         (PAGE_PLAYBACK, "播放", Icon::Headphone),
-        (PAGE_AUDIO, "音频", Icon::Wave),
+        (PAGE_AUDIO, "音频", Icon::Volume),
         (PAGE_ABOUT, "关于", Icon::Info),
     ]
 }
@@ -77,8 +77,19 @@ fn lib_opt_switch_btn(l: &Layout, y0: f32, n: usize, i: usize) -> RECT {
 
 fn look_theme_y(y0: f32) -> f32 { y0 + HEAD_H }
 fn look_accent_y(y0: f32) -> f32 { look_theme_y(y0) + 170.0 + 18.0 }
+const LOOK_DETAIL: [(u8, &str, &str); 2] = [
+    (ids::SET_SHOW_COVERS, "显示专辑封面", "在列表、播放栏与沉浸页显示封面图"),
+    (ids::SET_ROUNDED, "窗口圆角", "Windows 11 下使用系统圆角边框"),
+];
+const PLAY_BEHAVIOR: [(u8, &str, &str); 4] = [
+    (ids::SET_RESUME_POS, "恢复上次播放位置", "重新打开曲目时从上次的位置继续"),
+    (ids::SET_AUTO_NEXT, "自动播放下一首", "当前曲目结束后自动接续播放"),
+    (ids::SET_REMEMBER_MODE, "记住播放模式", "重启后保留上次使用的播放模式"),
+    (ids::SET_REPLAY, "音量归一化", "依据 ReplayGain 标签统一响度，只衰减不放大"),
+];
+
 fn look_detail_y(y0: f32) -> f32 { look_accent_y(y0) + 110.0 + 18.0 }
-fn look_bottom(y0: f32) -> f32 { look_detail_y(y0) + 190.0 }
+fn look_bottom(y0: f32) -> f32 { look_detail_y(y0) + 138.0 }
 fn settings_theme_btn(l: &Layout, y0: f32, i: usize) -> RECT {
     let x = l.settings_main_x();
     let w = l.settings_card_w();
@@ -98,12 +109,14 @@ fn look_detail_switch_btn(l: &Layout, y0: f32, i: usize) -> RECT {
     let ry = look_detail_y(y0) + 40.0 + i as f32 * 52.0;
     rect(x + w - 66.0, ry + 17.0, 40.0, 22.0)
 }
-fn settings_accent_btn(l: &Layout, y0: f32, i: usize) -> RECT {
+fn accent_center(l: &Layout, y0: f32, i: usize) -> (f32, f32) {
     let x = l.settings_main_x();
     let w = l.settings_card_w();
     let x0 = x + w - 22.0 - (5.0 * 22.0 + 4.0 * 10.0);
-    let cx = x0 + 11.0 + i as f32 * 32.0;
-    let cy = look_accent_y(y0) + 78.0;
+    (x0 + 11.0 + i as f32 * 32.0, look_accent_y(y0) + 78.0)
+}
+fn settings_accent_btn(l: &Layout, y0: f32, i: usize) -> RECT {
+    let (cx, cy) = accent_center(l, y0, i);
     rect(cx - 15.0, cy - 15.0, 30.0, 30.0)
 }
 
@@ -131,13 +144,6 @@ fn settings_close_btn(l: &Layout, y0: f32, i: usize) -> RECT {
     let w = l.settings_card_w();
     let bx = x + w - 22.0 - (92.0 * 3.0 + 2.0 * 2.0);
     rect(bx + i as f32 * 94.0, play_close_y(y0) + 68.0, 92.0, 26.0)
-}
-/// 播放页的「音量归一化」开关
-fn settings_play_replay_btn(l: &Layout, y0: f32) -> RECT {
-    let x = l.settings_main_x();
-    let w = l.settings_card_w();
-    let y = y0 + HEAD_H + 40.0 + 3.0 * 56.0 + (56.0 - 22.0) * 0.5;
-    rect(x + w - 66.0, y, 40.0, 22.0)
 }
 fn play_switch_btn(l: &Layout, y0: f32, i: usize) -> RECT {
     let x = l.settings_main_x();
@@ -216,17 +222,20 @@ pub(crate) unsafe fn draw_settings(g: *mut c_void, hdc: HDC, s: &State, l: &Layo
     fill_round(g, l.settings_side_w() - 1.0, 0.0, 1.0, l.h, 0.0, g_line());
 
     // 侧栏标题（设计稿 `.set-side h2{font-size:18px;padding:0 12px 22px}`）
-    label(hdc, "设置", 26.0, 37.0, 120.0, c_text(), 18, W_BOLD);
+    label(hdc, "设置", 26.0, 37.0, 120.0, c_text(), F_3XL, W_BOLD);
 
     for (i, (page, title, icon)) in pages().iter().enumerate() {
         let r = l.settings_nav(i);
         let active = s.settings_page == *page;
         let hot = s.hover_nav == i as u8 + 1;
+        let cy = (r.top + r.bottom) as f32 * 0.5;
         if active || hot {
             fill_round(g, r.left as f32, r.top as f32, (r.right - r.left) as f32,
                        (r.bottom - r.top) as f32, 9.0, if active { g_sel_bg() } else { g_hover_bg() });
         }
-        let cy = (r.top + r.bottom) as f32 * 0.5;
+        if active {
+            fill_round(g, r.left as f32 + 2.0, cy - 8.0, 3.0, 16.0, 1.5, g_accent());
+        }
         draw_icon(g, hdc, *icon, r.left as f32 + 12.0 + 8.5, cy, 17.0,
                   if active { g_accent() } else { g_mute() });
         label(hdc, title, r.left as f32 + 41.0, cy, 120.0,
@@ -257,6 +266,8 @@ pub(crate) unsafe fn draw_settings(g: *mut c_void, hdc: HDC, s: &State, l: &Layo
         PAGE_AUDIO => draw_audio(g, hdc, s, x, top, l),
         _ => draw_about(g, hdc, s, x, top, l),
     }
+    // 统一卡片标题左侧强调色小节标（几何与上方标题行一致）
+    draw_card_eyebrows(g, s, l, x, top);
     clip_end(g, hdc, clip);
     let view_h = (v.bottom - v.top) as f32;
     let max = max_scroll(s, l);
@@ -266,10 +277,48 @@ pub(crate) unsafe fn draw_settings(g: *mut c_void, hdc: HDC, s: &State, l: &Layo
                            s.scroll_fade, s.scroll_hover);
 }
 
+/// 在每张带标题的设置卡片左内边距里补一条细强调色竖标。
+/// 标题文字原本从 `x+20` 开始，竖标放在 `x+8`，与文字保持 9px 间距不重叠。
+unsafe fn draw_card_eyebrows(g: *mut c_void, s: &State, _l: &Layout, x: f32, y: f32) {
+    let mut ys: Vec<f32> = Vec::new();
+    match s.settings_page {
+        PAGE_LIBRARY => {
+            let n = s.cfg.folders.len();
+            ys.push(lib_folders_y(y) + 26.0);
+            ys.push(lib_scan_y(y, n) + 26.0);
+            ys.push(lib_stats_y(y, n) + 24.0);
+        }
+        PAGE_LOOK => {
+            ys.push(look_theme_y(y) + 26.0);
+            ys.push(look_accent_y(y) + 26.0);
+            ys.push(look_detail_y(y) + 26.0);
+        }
+        PAGE_PLAYBACK => {
+            ys.push(y + HEAD_H + 26.0);
+            ys.push(play_mode_y(y) + 26.0);
+            ys.push(play_fade_y(y) + 26.0);
+            ys.push(play_close_y(y) + 26.0);
+            ys.push(play_hotkeys_y(y) + 26.0);
+        }
+        PAGE_AUDIO => {
+            ys.push(audio_y(y) + 26.0);
+            ys.push(audio_gain_y(y) + 26.0);
+        }
+        _ => {
+            // 关于页底部「支持的格式」卡片
+            let base = y + HEAD_H;
+            ys.push(base + 210.0 + 18.0 + 26.0);
+        }
+    }
+    for cy in ys {
+        fill_round(g, x + 8.0, cy - 6.5, 3.0, 13.0, 1.5, g_accent());
+    }
+}
+
 /// 页头：标题 + 说明（设计稿 h3 20/700 顶 0；lead 12/t3 margin-top 6）
 unsafe fn page_head(hdc: HDC, x: f32, y: f32, title: &str, sub: &str, w: f32) {
-    label(hdc, title, x, y + 13.0, w, c_text(), F_3XL, W_BOLD);
-    label(hdc, sub, x, y + 40.0, w, c_mute(), F_SM, W_REG);
+    label(hdc, title, x, y + 13.0, w, c_text(), F_4XL, W_BOLD);
+    label(hdc, sub, x, y + 42.0, w, c_text2(), F_SM, W_REG);
 }
 
 /// 设置卡片内部左右内边距（设计稿 `.panel{padding:20px 22px}`）。
@@ -293,9 +342,9 @@ fn fmt_bytes(bytes: u64) -> String {
 /// 设计稿 `.srow{padding:13px 0}`：内容高度 13 + 30(两行) + 13 = 56；
 /// `.k` 12/500、`.d` 11/400。
 unsafe fn setting_row(hdc: HDC, x: f32, y: f32, w: f32, title: &str, sub: &str) -> f32 {
-    label(hdc, title, x, y + 18.0, (w - 240.0).max(120.0), c_text(), F_SM, W_MED);
+    label(hdc, title, x, y + 17.0, (w - 240.0).max(120.0), c_text(), F_MD, W_MED);
     if !sub.is_empty() {
-        label(hdc, sub, x, y + 38.0, (w - 240.0).max(120.0), c_mute(), F_XS, W_REG);
+        label(hdc, sub, x, y + 39.0, (w - 240.0).max(120.0), c_mute(), F_XS, W_REG);
     }
     56.0
 }
@@ -324,8 +373,7 @@ unsafe fn draw_library(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: &
         label(hdc, f, x + 54.0, ry + 40.0, w - 260.0, c_mute(), F_XS, W_REG);
         // 文件夹统计：曲目数 + 总大小
         if let Some(grp) = s.folder_groups().iter().find(|g| g.0 == *f) {
-            let bytes: u64 = grp.2.iter().filter_map(|&ti| s.tracks.get(ti))
-                .map(|t| t.size).sum();
+            let bytes = s.cache.stats.folder_bytes.get(f).copied().unwrap_or(0);
             let stat = format!("{} 首 · {}", grp.2.len(), fmt_bytes(bytes));
             let sw = text_w(hdc, &stat, F_10, W_REG) as f32;
             let sx = x + w - 50.0 - sw - 16.0;
@@ -377,51 +425,30 @@ unsafe fn draw_library(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: &
     let sty = lib_stats_y(y, n);
     widgets::card(g, x, sty, w, 260.0, R_LG);
     label(hdc, "曲库统计", x + 20.0, sty + 24.0, w - 40.0, c_text(), F_MD, W_SEMI);
-    let total_secs: u32 = (0..s.tracks.len())
-        .filter(|&i| s.is_alive(i))
-        .map(|i| s.tracks[i].duration).sum();
-    let alive_paths: std::collections::HashSet<&str> = (0..s.tracks.len())
-        .filter(|&i| s.is_alive(i))
-        .map(|i| s.tracks[i].path.as_str()).collect();
-    let played = s.cfg.plays.iter().filter(|p| alive_paths.contains(p.path.as_str())).count();
-    let total_plays: u32 = s.cfg.plays.iter()
-        .filter(|p| alive_paths.contains(p.path.as_str())).map(|p| p.count).sum();
+    let stats = &s.cache.stats;
+    let total_secs = stats.total_secs;
+    let played = stats.played;
+    let total_plays = stats.total_plays;
     label(hdc, &format!("{} 首  ·  {} 张专辑  ·  {} 位歌手",
           s.alive_count(), s.albums.len(), s.artist_groups.len()),
           x + 20.0, sty + 48.0, w - 40.0, c_mute(), F_SM, W_REG);
     label(hdc, &format!("总时长 {}  ·  播放过 {} 首  ·  累计 {} 次",
-          fmt_span(total_secs), played, total_plays),
+          widgets::fmt_span(total_secs, widgets::SpanStyle::Compact), played, total_plays),
           x + 20.0, sty + 68.0, w - 40.0, c_mute(), F_XS, W_REG);
-    let mut top = s.cfg.plays.iter()
-        .filter(|p| alive_paths.contains(p.path.as_str()))
-        .take(5).cloned().collect::<Vec<_>>();
-    top.sort_by_key(|p| std::cmp::Reverse(p.count));
     label(hdc, "最常播放", x + 20.0, sty + 96.0, 120.0, c_text(), F_SM, W_SEMI);
-    for (i, p) in top.iter().enumerate() {
-        let name = s.tracks.iter().find(|t| t.path == p.path)
-            .map(|t| t.title.as_str()).unwrap_or("");
+    for (i, (name, count)) in stats.top.iter().enumerate() {
         label(hdc, &format!("{}. {}", i + 1, name), x + 20.0, sty + 118.0 + i as f32 * 22.0,
               w - 120.0, c_text2(), F_XS, W_REG);
-        let cnt = format!("{} 次", p.count);
+        let cnt = format!("{} 次", count);
         let cw = text_w(hdc, &cnt, F_10, W_REG) as f32;
         text_center_y(hdc, &cnt, x + w - 22.0 - cw, sty + 118.0 + i as f32 * 22.0,
                       c_mute(), F_10, W_REG);
     }
     label(hdc, "最近播放", x + w * 0.5 + 10.0, sty + 96.0, 120.0, c_text(), F_SM, W_SEMI);
-    for (i, path) in s.cfg.recent.iter().take(5).enumerate() {
-        let name = s.tracks.iter().find(|t| &t.path == path)
-            .map(|t| t.title.as_str()).unwrap_or("");
+    for (i, name) in stats.recent.iter().enumerate() {
         label(hdc, &format!("{}. {}", i + 1, name), x + w * 0.5 + 10.0,
               sty + 118.0 + i as f32 * 22.0, w * 0.5 - 32.0, c_text2(), F_XS, W_REG);
     }
-}
-
-fn fmt_span(secs: u32) -> String {
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
-    if h > 0 { format!("{h} 小时 {m} 分") }
-    else if m > 0 { format!("{m} 分") }
-    else { format!("{} 秒", secs % 60) }
 }
 
 /// 外观
@@ -456,10 +483,8 @@ unsafe fn draw_look(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: &Lay
     label(hdc, "主色", x + 20.0, ay + 72.0, 120.0, c_text(), F_SM, W_MED);
     let cur_name = ACCENT_NAMES[(s.accent_idx as usize).min(4)];
     label(hdc, &format!("当前：{cur_name}"), x + 20.0, ay + 90.0, 200.0, c_mute(), F_XS, W_REG);
-    let x0 = x + w - 22.0 - (5.0 * 22.0 + 4.0 * 10.0);
     for (i, c) in crate::theme::ACCENTS.iter().enumerate() {
-        let cx = x0 + 11.0 + i as f32 * 32.0;
-        let cyy = ay + 78.0;
+        let (cx, cyy) = accent_center(l, y, i);
         if s.accent_idx == i as u8 {
             // box-shadow: 0 0 0 2px panel, 0 0 0 4px t2
             fill_round(g, cx - 15.0, cyy - 15.0, 30.0, 30.0, 15.0, g_text2());
@@ -470,18 +495,16 @@ unsafe fn draw_look(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: &Lay
 
     // 界面细节
     let dy = look_detail_y(y);
-    widgets::card(g, x, dy, w, 190.0, R_LG);
+    widgets::card(g, x, dy, w, 138.0, R_LG);
     label(hdc, "界面细节", x + 20.0, dy + 26.0, w - 40.0, c_text(), F_MD, W_SEMI);
-    let rows = [
-        ("显示专辑封面", "在列表、播放栏与沉浸页显示封面图", s.cfg.show_covers),
-        ("显示 A-Z 索引栏", "在长列表右侧显示字母快速跳转", s.cfg.show_az),
-        ("窗口圆角", "Windows 11 下使用系统圆角边框", s.cfg.window_rounded),
-    ];
-    for (i, (title, sub, on)) in rows.iter().enumerate() {
+    for (i, &(_, title, sub)) in LOOK_DETAIL.iter().enumerate() {
+        let on = match LOOK_DETAIL[i].0 {
+            ids::SET_SHOW_COVERS => s.cfg.show_covers, _ => s.cfg.window_rounded,
+        };
         let ry = dy + 40.0 + i as f32 * 52.0;
         let _ = setting_row(hdc, x + 20.0, ry, w - 40.0, title, sub);
         let sw = look_detail_switch_btn(l, y, i);
-        widgets::switch(g, sw.left as f32, sw.top as f32, *on);
+        widgets::switch(g, sw.left as f32, sw.top as f32, on);
     }
 }
 
@@ -489,20 +512,20 @@ unsafe fn draw_look(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: &Lay
 unsafe fn draw_playback(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: &Layout) {
     let w = l.settings_card_w();
     page_head(hdc, x, y, "播放", "控制曲目如何播放、续播与切歌行为。", w);
-    let rows = [
-        ("恢复上次播放位置", "重新打开曲目时从上次的位置继续", s.cfg.resume_position),
-        ("自动播放下一首", "当前曲目结束后自动接续播放", s.cfg.auto_next),
-        ("记住播放模式", "重启后保留上次使用的播放模式", s.cfg.remember_mode),
-        ("音量归一化", "依据 ReplayGain 标签统一响度，只衰减不放大", s.cfg.replay_gain),
-    ];
     let h = play_behavior_h();
     widgets::card(g, x, y + HEAD_H, w, h, R_LG);
     label(hdc, "播放行为", x + 20.0, y + HEAD_H + 26.0, w - 40.0, c_text(), F_MD, W_SEMI);
-    for (i, (title, sub, on)) in rows.iter().enumerate() {
+    for (i, &(id, title, sub)) in PLAY_BEHAVIOR.iter().enumerate() {
+        let on = match id {
+            ids::SET_RESUME_POS => s.cfg.resume_position,
+            ids::SET_AUTO_NEXT => s.cfg.auto_next,
+            ids::SET_REMEMBER_MODE => s.cfg.remember_mode,
+            _ => s.cfg.replay_gain,
+        };
         let ry = y + HEAD_H + 40.0 + i as f32 * 56.0;
         let _ = setting_row(hdc, x + 20.0, ry, w - 40.0, title, sub);
-        let sw = if i == 3 { settings_play_replay_btn(l, y) } else { play_switch_btn(l, y, i) };
-        widgets::switch(g, sw.left as f32, sw.top as f32, *on);
+        let sw = play_switch_btn(l, y, i);
+        widgets::switch(g, sw.left as f32, sw.top as f32, on);
     }
 
     // 默认播放模式
@@ -751,11 +774,14 @@ pub(crate) fn hit_settings(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -
                         found = true;
                         break;
                     }
-                    if rect_hit(&look_detail_switch_btn(l, y0, i), x, y) {
-                        let ids3 = [ids::SET_SHOW_COVERS, ids::SET_SHOW_AZ, ids::SET_ROUNDED];
-                        h.btn = ids3[i];
-                        found = true;
-                        break;
+                }
+                if !found {
+                    for (i, item) in LOOK_DETAIL.iter().enumerate() {
+                        if rect_hit(&look_detail_switch_btn(l, y0, i), x, y) {
+                            h.btn = item.0;
+                            found = true;
+                            break;
+                        }
                     }
                 }
                 if !found {
@@ -789,16 +815,12 @@ pub(crate) fn hit_settings(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -
                 }
             }
             if !found {
-                if rect_hit(&settings_play_replay_btn(l, y0), x, y) {
-                    h.btn = ids::SET_REPLAY;
-                } else if rect_hit(&hotkey_clear_btn(l, y0), x, y) {
+                if rect_hit(&hotkey_clear_btn(l, y0), x, y) {
                     h.btn = ids::HOTKEY_CLEAR;
                 } else {
-                    for i in 0..4 {
+                    for (i, item) in PLAY_BEHAVIOR.iter().enumerate() {
                         if rect_hit(&play_switch_btn(l, y0, i), x, y) {
-                            let ids4 = [ids::SET_RESUME_POS, ids::SET_AUTO_NEXT,
-                                        ids::SET_REMEMBER_MODE, ids::SET_REPLAY];
-                            h.btn = ids4[i];
+                            h.btn = item.0;
                             break;
                         }
                     }

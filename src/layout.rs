@@ -77,6 +77,47 @@ pub(crate) struct Layout {
     pub(crate) row_h: f32,
 }
 
+/// 搜索结果页分组几何：歌手卡片行 → 专辑卡片行 → 歌曲表。
+#[derive(Clone, Copy)]
+pub(crate) struct SearchLayout {
+    pub(crate) artists_title_y: f32,
+    pub(crate) artist_cards_top: f32,
+    pub(crate) artist_cols: usize,
+    pub(crate) albums_title_y: f32,
+    pub(crate) album_cards_top: f32,
+    pub(crate) album_cols: usize,
+    pub(crate) songs_title_y: f32,
+    pub(crate) table_top: f32,
+    pub(crate) list_top: f32,
+    pub(crate) end_y: f32,
+}
+
+pub(crate) const SEARCH_CARD_GAP: f32 = 12.0;
+pub(crate) const SEARCH_ARTIST_CARD_H: f32 = 60.0;
+pub(crate) const SEARCH_ALBUM_CARD_H: f32 = 64.0;
+pub(crate) const SEARCH_SECTION_TITLE_H: f32 = 30.0;
+
+impl SearchLayout {
+    pub(crate) fn artist_card(&self, l: &Layout, i: usize) -> RECT {
+        let cols = self.artist_cols.max(1);
+        let w = l.search_card_w(cols);
+        let col = i % cols;
+        let row = i / cols;
+        let x = l.content_left() + col as f32 * (w + SEARCH_CARD_GAP);
+        let y = self.artist_cards_top + row as f32 * (SEARCH_ARTIST_CARD_H + SEARCH_CARD_GAP);
+        rect(x, y, w, SEARCH_ARTIST_CARD_H)
+    }
+    pub(crate) fn album_card(&self, l: &Layout, i: usize) -> RECT {
+        let cols = self.album_cols.max(1);
+        let w = l.search_card_w(cols);
+        let col = i % cols;
+        let row = i / cols;
+        let x = l.content_left() + col as f32 * (w + SEARCH_CARD_GAP);
+        let y = self.album_cards_top + row as f32 * (SEARCH_ALBUM_CARD_H + SEARCH_CARD_GAP);
+        rect(x, y, w, SEARCH_ALBUM_CARD_H)
+    }
+}
+
 impl Layout {
     pub(crate) fn new(w: f32, h: f32) -> Layout {
         let side_w = (w * 0.2).clamp(SIDE_MIN, SIDE_MAX).round();
@@ -193,6 +234,11 @@ impl Layout {
         let w = (right_limit - left).clamp(100.0, 300.0);
         rect(left, (TOPBAR_H - 34.0) * 0.5, w, 34.0)
     }
+    /// 搜索框右侧清空键（有输入时显示）
+    pub(crate) fn search_clear_btn(&self) -> RECT {
+        let b = self.search_box();
+        rect(b.right as f32 - 30.0, b.top as f32 + 4.0, 26.0, 26.0)
+    }
 
     // -----------------------------------------------------------------------
     // 页头 / 表格
@@ -300,18 +346,6 @@ impl Layout {
         (content_h - self.main_h).max(0.0)
     }
 
-    /// A-Z 索引栏
-    pub(crate) fn az_area(&self, view: View) -> RECT {
-        let top = self.list_top(view);
-        let h = self.list_view_h(view);
-        rect(self.content_right() - 4.0, top, 18.0, (h - 12.0).max(0.0))
-    }
-    pub(crate) fn az_slot(&self, area: RECT, i: usize, n: usize) -> RECT {
-        let h = (area.bottom - area.top) as f32 / n as f32;
-        rect(area.left as f32, area.top as f32 + i as f32 * h,
-             (area.right - area.left) as f32, h)
-    }
-
     // -----------------------------------------------------------------------
     // 播放栏
     // -----------------------------------------------------------------------
@@ -361,10 +395,19 @@ impl Layout {
     /// 设计稿 `.pg-line{max-width:520px;gap:12px}`，宽度撑满中栏（1.4fr），
     /// 两侧时间各 34 宽。这里返回的是**轨道**矩形，时间锚点见 `progress_time_x`。
     pub(crate) fn progress(&self) -> (f32, f32, f32, f32) {
-        let total = self.bar_col(1.4).clamp(180.0, 520.0);
+        // 窄窗（900 宽）下右区固定宽度的音量/队列/展开键会挤到中栏：
+        // 中栏总宽同时受「到左栏右缘 / 到右区左缘」的最小距离约束，保证三段不重叠。
+        let left_edge = self.bar_text_right();
+        let (vx, _, _, _) = self.volume(true);
+        let (vbx, _) = self.vol_btn_c();
+        let right_edge = vx.min(vbx - 15.0);
+        let cx = self.transport_cx();
+        let half = (cx - left_edge).min(right_edge - cx).max(0.0);
+        let fit = (2.0 * (half - self.bar_gap())).max(180.0);
+        let total = self.bar_col(1.4).clamp(180.0, 520.0).min(fit);
         // 轨道两侧各让出 34（时间）+ 12（gap）
         let w = (total - 2.0 * (34.0 + 12.0)).max(120.0);
-        let x = self.transport_cx() - total * 0.5 + 34.0 + 12.0;
+        let x = cx - total * 0.5 + 34.0 + 12.0;
         let y = self.play_c().1 + 23.0 + 9.0 + 1.5;
         (x, y, w, 3.0)
     }
@@ -546,6 +589,61 @@ impl Layout {
         }
     }
     // -----------------------------------------------------------------------
+    // 搜索结果页
+    // -----------------------------------------------------------------------
+    /// 搜索页卡片列数：宽窗 4 列、常见 3 列、窄窗 2 列。
+    pub(crate) fn search_cols(&self) -> usize {
+        let w = self.content_w();
+        if w >= 860.0 { 4 } else if w >= 640.0 { 3 } else { 2 }
+    }
+    pub(crate) fn search_card_w(&self, cols: usize) -> f32 {
+        let cols = cols.max(1);
+        ((self.content_w() - SEARCH_CARD_GAP * (cols as f32 - 1.0)) / cols as f32).max(120.0)
+    }
+    pub(crate) fn search_layout(&self, na: usize, nal: usize, ns: usize) -> SearchLayout {
+        // 歌手 / 专辑各最多展示一行（每行 cols 张），避免把下面的歌曲表挤没；
+        // 超出部分在分组右侧标明「显示前 K / 共 N」，歌曲分组展示全部命中。
+        let cols = self.search_cols();
+        let na = na.min(cols);
+        let nal = nal.min(cols);
+        let mut y = self.view_top() + PAD_TOP + 78.0;
+        let artist_rows = na.div_ceil(cols);
+        let artists_title_y = y + SEARCH_SECTION_TITLE_H * 0.5;
+        let artist_cards_top = y + SEARCH_SECTION_TITLE_H;
+        if na > 0 {
+            y = artist_cards_top
+                + artist_rows as f32 * SEARCH_ARTIST_CARD_H
+                + artist_rows.saturating_sub(1) as f32 * SEARCH_CARD_GAP
+                + 18.0;
+        }
+        let album_rows = nal.div_ceil(cols);
+        let albums_title_y = y + SEARCH_SECTION_TITLE_H * 0.5;
+        let album_cards_top = y + SEARCH_SECTION_TITLE_H;
+        if nal > 0 {
+            y = album_cards_top
+                + album_rows as f32 * SEARCH_ALBUM_CARD_H
+                + album_rows.saturating_sub(1) as f32 * SEARCH_CARD_GAP
+                + 18.0;
+        }
+        let songs_title_y = y + SEARCH_SECTION_TITLE_H * 0.5;
+        let table_top = y + SEARCH_SECTION_TITLE_H;
+        let list_top = table_top + THEAD_H;
+        let end_y = list_top + ns as f32 * list_row_h() + 40.0;
+        SearchLayout {
+            artists_title_y,
+            artist_cards_top,
+            artist_cols: cols,
+            albums_title_y,
+            album_cards_top,
+            album_cols: cols,
+            songs_title_y,
+            table_top,
+            list_top,
+            end_y,
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // 详情页（歌手 / 专辑 / 歌单）
     // -----------------------------------------------------------------------
     pub(crate) fn detail_hero(&self) -> RECT {
@@ -589,18 +687,24 @@ impl Layout {
         let _ = (h, pad);
         (kind_cy, title_top, stat_cy)
     }
-    /// 详情页按钮：`i` = 0 播放全部 / 1 加入歌单。
+    /// 详情页按钮：`i` = 0 播放全部 / 1 随机播放全部 / 2 整组加入歌单。
     ///
     /// 设计稿 `.dbtn{height:38px;padding:0 20px;font-size:12px;gap:8px}`，
-    /// `.play-row{margin-top:18px}`；按钮宽度按文字实测（两个按钮文案不同）。
+    /// `.play-row{margin-top:18px}`；按钮宽度按文字实测（三个按钮文案不同）。
     pub(crate) fn detail_btn(&self, i: usize) -> RECT {
         let h = self.detail_hero();
         let hh = (h.bottom - h.top) as f32;
         // 设计稿 `.detail-info{padding-bottom:6px}` + `.play-row{margin-top:18px}`
         let y = h.top as f32 + hh - (self.w * 0.03).clamp(16.0, 26.0).round() - 6.0 - 38.0;
         let w0 = detail_btn_w("播放全部");
-        let x = if i == 0 { self.detail_info_x() } else { self.detail_info_x() + w0 + 10.0 };
-        let w = if i == 0 { w0 } else { detail_btn_w("加入歌单") };
+        let w1 = detail_btn_w("随机播放全部");
+        let w2 = detail_btn_w("整组加入歌单");
+        let x0 = self.detail_info_x();
+        let (x, w) = match i {
+            0 => (x0, w0),
+            1 => (x0 + w0 + 10.0, w1),
+            _ => (x0 + w0 + 10.0 + w1 + 10.0, w2),
+        };
         rect(x, y, w, 38.0)
     }
     /// 详情页表头 y（Banner margin-bottom 28 + 标题 22 + margin-bottom 12）
@@ -714,14 +818,17 @@ impl Layout {
     }
     /// 沉浸页返回键（左上）
     pub(crate) fn imm_back_btn(&self) -> RECT { rect(18.0, 16.0, 34.0, 34.0) }
-    /// 沉浸页歌词显示模式按钮（右上：34×34 圆形图标键）
-    pub(crate) fn imm_lyric_mode_btn(&self) -> RECT { rect(self.w - 18.0 - 34.0, 16.0, 34.0, 34.0) }
-    /// 歌词显示模式下拉菜单（贴右上图标键下方、右对齐）
+    /// 沉浸页歌词显示模式按钮（右下：34×34 圆形图标键）
+    pub(crate) fn imm_lyric_mode_btn(&self) -> RECT {
+        rect(self.w - 18.0 - 34.0, self.h - 18.0 - 34.0, 34.0, 34.0)
+    }
+    /// 歌词显示模式下拉菜单（贴右下图标键上方、右对齐）
     pub(crate) fn imm_lyric_menu(&self) -> RECT {
         let b = self.imm_lyric_mode_btn();
         let w = 104.0;
         let h = 6.0 * 2.0 + 3.0 * 34.0;
-        rect(b.right as f32 - w, b.bottom as f32 + 8.0, w, h)
+        let top = (b.top as f32 - 8.0 - h).max(8.0);
+        rect(b.right as f32 - w, top, w, h)
     }
     /// 下拉菜单第 i 项（0 原文 / 1 双语 / 2 翻译）
     pub(crate) fn imm_lyric_menu_item(&self, i: usize) -> RECT {
@@ -770,8 +877,8 @@ impl Layout {
     pub(crate) fn imm_lyric_top(&self) -> f32 { 140.0_f32.min(self.h * 0.35).max(30.0) }
     /// 沉浸页歌词区底部：原本贴底 30，再往上收 50
     pub(crate) fn imm_lyric_bottom(&self) -> f32 { (self.h - 80.0).max(self.imm_lyric_top() + 52.0) }
-    /// 当前句所在中线（歌词列垂直中心）
-    pub(crate) fn imm_lyric_mid(&self) -> f32 { (self.imm_lyric_top() + self.imm_lyric_bottom()) * 0.5 }
+    /// 当前播放歌词所在中线：整窗垂直居中（上下留白只管可见范围，不挪动高亮行）
+    pub(crate) fn imm_lyric_mid(&self) -> f32 { self.h * 0.5 }
     /// 多选浮动条
     pub(crate) fn sel_bar(&self) -> RECT {
         let (w, h) = (528.0, 44.0);
@@ -911,6 +1018,26 @@ mod tests {
     }
 
     #[test]
+    fn topbar_and_queue_controls_never_overlap() {
+        for w in [960.0, 1200.0, 1600.0] {
+            let l = Layout::new(w, 800.0);
+            for i in 2..6 {
+                assert!(l.topbar_btn(i).right <= l.topbar_btn(i + 1).left, "w={w} i={i}");
+            }
+            for i in 0..7 {
+                let r = l.topbar_btn(i);
+                assert!(r.right <= l.w as i32 && r.left >= l.main_x as i32);
+            }
+            let qc = l.queue_cols();
+            assert!(qc.thumb_x < qc.info_x);
+            assert!(qc.album_x > qc.info_x);
+            assert!(qc.dur_right > qc.album_x);
+            assert!(qc.rm_cx > qc.dur_right);
+            assert!(qc.rm_cx < l.content_right());
+        }
+    }
+
+    #[test]
     fn columns_stay_inside_content() {
         let l = Layout::new(1200.0, 800.0);
         let (tx, ax, alx, right) = l.cols();
@@ -932,6 +1059,59 @@ mod tests {
             assert!((artist / album - 1.0).abs() < 0.02, "w={w} artist/album");
             // 时长列右缘必须落在内容内缘，行底才不会被切
             assert!((right - (l.content_right() - COL_PAD)).abs() < 0.5);
+        }
+    }
+
+    /// 搜索结果页歌手 / 专辑各只占一行卡片，下面给歌曲表留出连续空间。
+    #[test]
+    fn search_sections_keep_one_card_row_each() {
+        for w in [960.0, 1200.0, 1600.0] {
+            let l = Layout::new(w, 800.0);
+            let sl = l.search_layout(20, 20, 100);
+            assert!(sl.artist_card(&l, sl.artist_cols - 1).top
+                == sl.artist_card(&l, 0).top);
+            assert!(sl.album_card(&l, sl.album_cols - 1).top
+                == sl.album_card(&l, 0).top);
+            assert!(sl.albums_title_y > sl.artist_cards_top + SEARCH_ARTIST_CARD_H);
+            assert!(sl.table_top >= sl.album_cards_top + SEARCH_ALBUM_CARD_H);
+            assert!(sl.list_top > sl.table_top);
+        }
+    }
+
+    /// 详情页三个按钮（播放全部 / 随机播放全部 / 加入歌单）互不重叠且在 Banner 内。
+    #[test]
+    fn detail_buttons_stay_ordered_inside_banner() {
+        for w in [900.0, 1200.0] {
+            let l = Layout::new(w, 800.0);
+            let hero = l.detail_hero();
+            let mut prev_right = f32::MIN;
+            for i in 0..3 {
+                let b = l.detail_btn(i);
+                assert!(b.left as f32 >= prev_right, "w={w} button {i} overlaps previous");
+                assert!(b.right as f32 <= hero.right as f32, "w={w} button {i} leaves banner");
+                assert!(b.top as f32 >= hero.top as f32 && b.bottom as f32 <= hero.bottom as f32);
+                prev_right = b.right as f32;
+            }
+        }
+    }
+
+    /// 底栏三段（左曲目 / 中传输 / 右音量）在 900 与 1200 宽下互不重叠。
+    #[test]
+    fn bar_three_columns_stay_apart() {
+        for w in [900.0, 1200.0] {
+            let l = Layout::new(w, 800.0);
+            let left_right = l.bar_text_right();
+            let (px, _, pw, _) = l.progress();
+            let (left_time_x, right_cx) = l.progress_time_x();
+            let center_left = (left_time_x - 34.0).min(px);
+            let center_right = (right_cx + 17.0).max(px + pw);
+            let (vx, _, _, _) = l.volume(true);
+            let (vbx, _) = l.vol_btn_c();
+            let right_left = vx.min(vbx - 15.0);
+            assert!(left_right <= center_left + 0.01,
+                "w={w}: left ends {left_right} > center starts {center_left}");
+            assert!(center_right <= right_left + 0.01,
+                "w={w}: center ends {center_right} > right starts {right_left}");
         }
     }
 
