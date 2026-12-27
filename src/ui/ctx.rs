@@ -13,7 +13,8 @@ use crate::layout::{rect_hit, Layout};
 use crate::render::elevate::{elevate, Level};
 use crate::render::gfx::{fill_round, text_center_y};
 use crate::state::{CtxKind, State};
-use crate::theme::{control_fill, c_text, c_text2, ga, th};
+use crate::theme::scale::R_MENU;
+use crate::theme::{c_text, c_text2, ga, th};
 
 const TRACK_ITEMS: [&str; 3] = ["播放", "下一首播放", "复制标题"];
 
@@ -42,15 +43,16 @@ pub(crate) unsafe fn draw(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let m = l.ctx_rect(x, y, list.len());
     let (mx, my) = (m.left as f32, m.top as f32);
     let (mw, mh) = ((m.right - m.left) as f32, (m.bottom - m.top) as f32);
-    elevate(g, mx, my, mw, mh, 10.0, Level::Card);
-    fill_round(g, mx, my, mw, mh, 10.0, ga(255, th().panel));
+    elevate(g, mx, my, mw, mh, R_MENU, Level::Card);
+    fill_round(g, mx, my, mw, mh, R_MENU, ga(255, th().panel));
     for (i, label) in list.iter().enumerate() {
         let r = l.ctx_item(m, i);
         let hot = s.hover_ctx == Some(i);
-        // 菜单项与其它文字胶囊同一档：静息无底、悬停 20
-        if hot {
+        // 菜单项与其它文字胶囊同一档：静息无底、悬停 20（按 hover_mix 淡入）
+        let fill = crate::ui::widgets::hover_fill(hot);
+        if fill != 0 {
             fill_round(g, r.left as f32, r.top as f32, (r.right - r.left) as f32,
-                       (r.bottom - r.top) as f32, 8.0, control_fill(true, false));
+                       (r.bottom - r.top) as f32, 8.0, fill);
         }
         text_center_y(hdc, label, (r.left + 14) as f32, (r.top + r.bottom) as f32 * 0.5,
                       if hot { c_text() } else { c_text2() }, 11, 400);

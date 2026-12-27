@@ -44,6 +44,38 @@ let (lx, ly) = logical_xy(pt.x, pt.y);
 }
 // 菜单开着时不进入任何拖拽（音量/进度/队列行），点哪都交给松手那一步
 if state.borrow().ctx.is_some() { return; }
+// 滚动条：抓滑块 / 点轨道翻页 → 进入拖拽（主区 / 设置页 / 队列小窗同一份几何）
+{
+    let mut s = state.borrow_mut();
+    if let Some((queue, g)) = crate::ui::content::scroll_bar(&s, &l) {
+        if crate::ui::scroll::hit_zone(&g, lx, ly) {
+            let cur = if queue { s.queue_scroll } else { s.scroll_list };
+            let in_thumb = ly >= g.thumb_y && ly <= g.thumb_y + g.thumb_h;
+            let v = if in_thumb {
+                cur
+            } else {
+                crate::ui::scroll::page_for_y(&g, ly, cur)
+            };
+            crate::ui::content::apply_scroll(&mut s, queue, v);
+            s.scroll_drag = Some(crate::state::ScrollDrag {
+                queue,
+                track_x: g.track_x,
+                top: g.top,
+                view_h: g.view_h,
+                thumb_h: g.thumb_h,
+                max: g.max,
+                grab_dy: if in_thumb { ly - (g.thumb_y + g.thumb_h * 0.5) } else { 0.0 },
+            });
+            drop(s);
+            unsafe {
+                SetCapture(ch);
+                crate::window_proc::set_cursor_kind(3);
+                crate::render::invalidate_logical(ch, ptr::null(), 0);
+            }
+            return;
+        }
+    }
+}
 // 滑块（音量轨 / 底栏进度 / 沉浸页进度）：按下即进入拖拽，三个滑块共用一套逻辑
 if crate::event::slider::on_press(state, audio, ch, &l, lx, ly) {
     return;
@@ -56,8 +88,6 @@ let (drag, pressed, dragged_row) = {
     } else {
         s.pressed_btn = h.btn;
         s.pressed_row = h.row;
-        s.pressed_nav = h.nav;
-        s.pressed_folder = h.folder;
         s.queue_pressed = h.queue_row;
         // 按在队列行上就进入"可拖"状态；没移动 = 单击，落点等于原位、重排是空操作
         if let Some(i) = h.queue_row {
@@ -74,7 +104,10 @@ if drag {
     }
 } else {
     if dragged_row.is_some() {
-        unsafe { SetCapture(ch); }
+        unsafe {
+            SetCapture(ch);
+            crate::window_proc::set_cursor_kind(2);
+        }
     }
     if pressed != 0 {
         // show the press before the action fires on button-up

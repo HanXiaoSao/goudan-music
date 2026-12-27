@@ -2,7 +2,7 @@
 //!
 //! 它们只负责把消息翻译成"待处理事件"，不直接改业务状态——原始 wndproc 里
 //! 拿不到 `State`，所以统一写成静态量/`Mutex`，由绘制线程消费。
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use winapi::um::wingdi::{CreateSolidBrush, DeleteObject, SetBkColor, SetTextColor};
 
@@ -10,14 +10,14 @@ use winapi::shared::minwindef::{LPARAM, LRESULT, UINT, WPARAM};
 use winapi::shared::windef::{HDC, HGDIOBJ, HWND, POINT, RECT};
 use winapi::um::winuser::{
     CallWindowProcW, GetClientRect, InvalidateRect, GetMonitorInfoW,
-    FillRect,
+    FillRect, LoadCursorW, SetCursor,
     IsZoomed, MonitorFromWindow, ScreenToClient, KillTimer, WM_ACTIVATE, WM_TIMER, WM_ERASEBKGND, WM_MOUSEMOVE,
-    WM_MOUSELEAVE, WM_NCCALCSIZE, WM_NCHITTEST,
+    WM_MOUSELEAVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_SETCURSOR,
     WM_RBUTTONDOWN, WM_SIZE, WM_COMMAND, WM_HOTKEY, WM_SETTINGCHANGE, WM_GETMINMAXINFO,
     WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, HTBOTTOM, HTBOTTOMLEFT,
     HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
     HTTRANSPARENT, SIZE_MINIMIZED, WA_INACTIVE, NCCALCSIZE_PARAMS, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTONEAREST, IDC_ARROW, IDC_HAND, IDC_SIZEALL, IDC_SIZEWE,
 };
 use crate::search_edit::{edit_brush, edit_pending_store, edit_text, hover_left, track_leave,
     pl_edit_pending_store, pl_edit_text, PL_EDIT_HWND};
@@ -27,6 +27,13 @@ use crate::{
     RIGHT_CLICK, EN_CHANGE_CODE, RESIZE_BAND, SEARCH_FIRE, SEARCH_TIMER,
     TOAST_FIRE, TOAST_TIMER,
 };
+
+/// 指针形状分类：0 默认箭头 / 1 手型 / 2 拖拽移动 / 3 左右调整。
+/// 由 `event::motion` 根据命中结果写入，`canvas_proc` 在 `WM_SETCURSOR` 里读取。
+static CURSOR_KIND: AtomicU8 = AtomicU8::new(0);
+pub(crate) fn set_cursor_kind(k: u8) {
+    CURSOR_KIND.store(k.min(3), Ordering::Relaxed);
+}
 
 /// `MINMAXINFO` 的本地布局（winapi 0.3 未导出该结构）。
 #[repr(C)]
@@ -213,6 +220,21 @@ pub(crate) unsafe extern "system" fn frame_proc(hwnd: HWND, msg: UINT, w: WPARAM
 /// The canvas covers the whole client, so it has to hand the edge band back to
 /// the parent, otherwise the resize borders would never be hit.
 pub(crate) unsafe extern "system" fn canvas_proc(hwnd: HWND, msg: UINT, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_SETCURSOR {
+        // 自绘控件没有系统光标：HTCLIENT 内按命中类型切手型 / 拖拽光标。
+        // 缩放边等非 HTCLIENT 交回旧过程，保留系统给出的调整大小光标；
+        // 原生 EDIT 子窗口自己处理 WM_SETCURSOR，保持 I 型光标不受影响。
+        if ((l & 0xFFFF) as u32) == HTCLIENT as u32 {
+            let id = match CURSOR_KIND.load(Ordering::Relaxed) {
+                1 => IDC_HAND,
+                2 => IDC_SIZEALL,
+                3 => IDC_SIZEWE,
+                _ => IDC_ARROW,
+            };
+            SetCursor(LoadCursorW(std::ptr::null_mut(), id));
+            return 1;
+        }
+    }
     if msg == WM_MOUSEMOVE {
         // re-arm the one-shot leave notice
         track_leave(hwnd);

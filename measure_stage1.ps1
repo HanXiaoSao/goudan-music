@@ -6,7 +6,7 @@
 # toggles playback on SPACE (posted as WM_KEYDOWN).
 
 param(
-    [string]$ExePath = (Join-Path $PSScriptRoot 'target\release\RustPlayer.exe'),
+    [string]$ExePath = (Join-Path $PSScriptRoot 'target\release\goudan-music.exe'),
     [string]$FlacPath = 'C:\Users\haier\Music\AAA音乐\Hip hop\Drake-Controlla.flac',
     [string]$OutDir = (Join-Path $PSScriptRoot 'screenshots')
 )

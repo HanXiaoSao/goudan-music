@@ -12,8 +12,8 @@ use crate::render::gfx::{
 };
 use crate::theme::scale::*;
 use crate::theme::{
-    c_text, c_text2, control_fill, g_accent, g_accent2, g_card_bottom, g_card_top,
-    g_line, g_line2, g_on_accent, g_panel2, g_text, g_text2, ga, th,
+    c_text, c_text2, g_accent, g_accent2, g_accent_fill, g_card_bottom,
+    g_card_top, g_ctrl_line, g_line, g_mute, g_on_accent, g_panel2, g_text, g_text2, ga, th,
 };
 use crate::ui::icons::Icon;
 
@@ -25,8 +25,17 @@ thread_local! {
 pub(crate) fn set_hover_mix(v: f32) {
     HOVER_MIX.with(|c| c.set(v.clamp(0.0, 1.0)));
 }
-fn hover_mix() -> f32 {
+pub(crate) fn hover_mix() -> f32 {
     HOVER_MIX.with(|c| c.get())
+}
+/// 悬停叠层：按全局 hover 淡入进度缩放 alpha。所有面板的 hover 底色都应走这里，
+/// 避免有的控件淡入、有的控件瞬间跳变，手感不统一。
+pub(crate) fn hover_fill(hot: bool) -> u32 {
+    if hot { fade_a(th().hover_a, hover_mix()) } else { 0 }
+}
+/// 按压叠层：按下用 active，否则按 hover 淡入。
+pub(crate) fn press_fill(hot: bool, press: bool) -> u32 {
+    if press { th().active_a } else { hover_fill(hot) }
 }
 fn fade_a(color: u32, k: f32) -> u32 {
     let a = (((color >> 24) & 0xFF) as f32 * k.clamp(0.0, 1.0)) as u32;
@@ -64,37 +73,73 @@ pub(crate) unsafe fn button(
     kind: ButtonKind, label_text: &str, icon: Option<Icon>,
     hot: bool, press: bool,
 ) {
+    button_ex(g, hdc, r, kind, label_text, icon, hot, press, true);
+}
+
+/// 带禁用态的按钮：`enabled = false` 时扁平弱化、无悬停/按压反馈。
+/// 旧 `button` 只是 `enabled = true` 的薄封装，调用点不必一次性全改。
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn button_ex(
+    g: *mut c_void, hdc: HDC, r: winapi::shared::windef::RECT,
+    kind: ButtonKind, label_text: &str, icon: Option<Icon>,
+    hot: bool, press: bool, enabled: bool,
+) {
     let x = r.left as f32;
     let y = r.top as f32;
     let w = (r.right - r.left) as f32;
     let h = (r.bottom - r.top) as f32;
     let radius = h * 0.5;
 
+    if !enabled {
+        // 禁用态：保持轮廓但不抢注意力，不响应悬停 / 按压
+        match kind {
+            ButtonKind::Light => {
+                fill_round(g, x, y, w, h, radius, ga(30, (255, 255, 255)));
+            }
+            ButtonKind::Ghost => {
+                fill_round(g, x, y, w, h, radius, ga(8, (255, 255, 255)));
+                stroke_round(g, x, y, w, h, radius, ga(26, (255, 255, 255)));
+            }
+            ButtonKind::Primary => {
+                fill_round(g, x, y, w, h, radius, g_panel2());
+            }
+            ButtonKind::Secondary => {
+                stroke_round(g, x, y, w, h, radius, g_line());
+            }
+            ButtonKind::Icon => {}
+        }
+        let mid = crate::theme::grad_mid(th().accent, th().accent2);
+        let (fg_text, fg_icon) = match kind {
+            ButtonKind::Light | ButtonKind::Ghost => (
+                crate::theme::c_on_grad_soft_of(mid, 0.55),
+                crate::theme::g_on_grad_soft_of(mid, 0.55),
+            ),
+            _ => (crate::theme::c_mute(), g_mute()),
+        };
+        button_content(g, hdc, x, y, w, h, label_text, icon, fg_text, fg_icon);
+        return;
+    }
+
     match kind {
         ButtonKind::Primary => {
-            let (a, b) = if press {
-                (g_accent(), g_accent())
-            } else if hot {
-                (g_accent(), g_accent2())
-            } else {
-                (ga(240, th().accent), ga(240, th().accent2))
-            };
-            fill_round_grad(g, x, y, w, h, radius, a, b);
+            // 悬停走 hover_mix 淡入（不透明度和端点都平滑过渡），不再瞬间跳变
+            let k = hover_mix();
+            let a = (if press { 224.0 } else if hot { 240.0 + 15.0 * k } else { 240.0 }) as u8;
+            fill_round_grad(g, x, y, w, h, radius,
+                            ga(a, th().accent_fill), ga(a, th().accent_fill2));
+            if press {
+                fill_round(g, x, y, w, h, radius, ga(28, (0, 0, 0)));
+            }
         }
         ButtonKind::Secondary => {
             fill_round(g, x, y, w, h, radius, g_panel2());
-            if press {
-                fill_round(g, x, y, w, h, radius, control_fill(true, true));
-            } else if hot {
-                let ov = control_fill(true, false);
-                if ov != 0 { fill_round(g, x, y, w, h, radius, fade_a(ov, hover_mix())); }
-            }
+            let ov = press_fill(hot, press);
+            if ov != 0 { fill_round(g, x, y, w, h, radius, ov); }
             stroke_round(g, x, y, w, h, radius, g_line());
         }
         ButtonKind::Icon => {
-            let fill = control_fill(hot, press);
+            let fill = press_fill(hot, press);
             if fill != 0 {
-                let fill = if hot && !press { fade_a(fill, hover_mix()) } else { fill };
                 fill_round(g, x, y, w, h, R_MD, fill);
             }
         }
@@ -106,21 +151,32 @@ pub(crate) unsafe fn button(
             let k = hover_mix();
             let a = if press { 72 } else if hot { (38.0 + 20.0 * k) as u8 } else { 38 };
             fill_round(g, x, y, w, h, radius, ga(a, (255, 255, 255)));
-            let sa = if hot { (58.0 + 34.0 * k) as u8 } else { 58 };
+            let sa = if press { 92 } else if hot { (58.0 + 34.0 * k) as u8 } else { 58 };
             stroke_round(g, x, y, w, h, radius, ga(sa, (255, 255, 255)));
         }
     }
 
-    let (fg_text, fg_icon) = button_fg(kind, hot);
-    let cy = y + h * 0.5;
+    let (fg_text, fg_icon) = button_fg(kind, hot && enabled);
+    button_content(g, hdc, x, y, w, h, label_text, icon, fg_text, fg_icon);
+}
 
+/// 按钮内容（图标 + 文字）的唯一排版：图标 14、gap 6，整组按实测文字宽度居中。
+#[allow(clippy::too_many_arguments)]
+unsafe fn button_content(
+    g: *mut c_void, hdc: HDC, x: f32, y: f32, w: f32, h: f32,
+    label_text: &str, icon: Option<Icon>, fg_text: u32, fg_icon: u32,
+) {
+    let cy = y + h * 0.5;
     match (label_text.is_empty(), icon) {
         (false, Some(ic)) => {
+            // 总宽与图标/文字位置都来自 layout 的同一组常量，宽度测量不再错位
+            let gap = crate::layout::BTN_ICON_GAP;
+            let ic_sz = crate::layout::BTN_ICON;
             let tw = text_w(hdc, label_text, F_SM, W_SEMI) as f32;
-            let total = tw + 20.0;
+            let total = tw + gap;
             let start = x + (w - total) * 0.5;
-            draw_icon(g, hdc, ic, start + 7.0, cy, 14.0, fg_icon);
-            text_center_y(hdc, label_text, start + 20.0, cy, fg_text, F_SM, W_SEMI);
+            draw_icon(g, hdc, ic, start + ic_sz * 0.5, cy, ic_sz, fg_icon);
+            text_center_y(hdc, label_text, start + gap, cy, fg_text, F_SM, W_SEMI);
         }
         (false, None) => {
             let tw = text_w(hdc, label_text, F_SM, W_SEMI) as f32;
@@ -130,19 +186,6 @@ pub(crate) unsafe fn button(
             draw_icon(g, hdc, ic, x + w * 0.5, cy, 16.0, fg_icon);
         }
         (true, None) => {}
-    }
-}
-
-/// 区块标题：`标题 + 右侧可选计数`。
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn section_head(
-    hdc: HDC, x: f32, cy: f32, title: &str, meta: &str, width: f32,
-) {
-    label(hdc, title, x, cy, width * 0.6, c_text(), F_2XL, W_BOLD);
-    if !meta.is_empty() {
-        // 设计稿：标题在左、计数贴右
-        crate::render::gfx::label_right(hdc, meta, x + width, cy, width * 0.4,
-                                       c_text2(), F_SM, W_MED);
     }
 }
 
@@ -196,14 +239,23 @@ pub(crate) unsafe fn stroke_round(
     stroke_round_w(g, x, y, w, h, radius, color, 1.0);
 }
 
-/// 开关：`on` 时 accent 底 + 右侧圆点。
-pub(crate) unsafe fn switch(g: *mut c_void, x: f32, y: f32, on: bool) {
+/// 开关：`on` 时 accent 底 + 右侧圆点；带悬停 / 按压反馈。
+/// 整行可点时由调用方传入该行的 hover / press。
+pub(crate) unsafe fn switch_ex(g: *mut c_void, x: f32, y: f32, on: bool, hot: bool, press: bool) {
     let w = 40.0;
     let h = 22.0;
-    // 设计稿 `.switch{background:var(--line-2)}`，开启时 `background:var(--accent)`
-    fill_round(g, x, y, w, h, h * 0.5, if on { g_accent() } else { g_line2() });
+    // 设计稿 `.switch{background:var(--line-2)}`，开启时 `background:var(--accent)`；
+    // 轨道用 `ctrl_line` / 大色块填充，保证边界清晰
+    fill_round(g, x, y, w, h, h * 0.5, if on { g_accent_fill() } else { g_ctrl_line() });
+    let ov = press_fill(hot, press);
+    if ov != 0 {
+        fill_round(g, x, y, w, h, h * 0.5, ov);
+    }
     let cx = if on { x + w - 11.0 } else { x + 11.0 };
-    fill_round(g, cx - 8.0, y + 3.0, 16.0, 16.0, 8.0, ga(255, (255, 255, 255)));
+    // 按压时圆点略放大，给一点即时触感；极细描边让白点在亮色轨道上也有轮廓
+    let r = if press { 8.5 } else { 8.0 };
+    fill_round(g, cx - r, y + h * 0.5 - r, r * 2.0, r * 2.0, r, ga(255, (255, 255, 255)));
+    stroke_round(g, cx - r, y + h * 0.5 - r, r * 2.0, r * 2.0, r, ga(36, (0, 0, 0)));
 }
 
 /// 分段控件：按给定的按钮矩形绘制互斥选项，保证绘制与命中完全同源。
@@ -220,13 +272,13 @@ pub(crate) unsafe fn segmented_group(
     let w = (last.right - first.left) as f32 + 8.0;
     let h = (first.bottom - first.top) as f32 + 8.0;
     fill_round(g, x, y, w, h, R_MD, g_panel2());
-    stroke_round(g, x, y, w, h, R_MD, g_line());
+    stroke_round(g, x, y, w, h, R_MD, g_ctrl_line());
     for (i, item) in items.iter().enumerate() {
         let r = rects[i];
         let (rx, ry) = (r.left as f32, r.top as f32);
         let (rw, rh) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
         if i == active {
-            fill_round(g, rx, ry, rw, rh, R_SM, g_accent());
+            fill_round(g, rx, ry, rw, rh, R_SM, g_accent_fill());
         }
         let (col, wt) = if i == active {
             (crate::theme::c_on_accent(), W_SEMI)
@@ -267,6 +319,8 @@ pub(crate) unsafe fn playing_bar(g: *mut c_void, x: f32, cy: f32) {
 }
 
 /// 当前播放的三根均衡器竖条：列表与队列共用（替代不统一的系统 Wave 字形）。
+/// 保持静态：跳动需要播放期间以 8–10Hz 重绘整块列表面板，与 §10.17 前台播放 CPU 预算冲突，
+/// 按 P3-26 的取舍保留静态显示。
 pub(crate) unsafe fn eq_bars(g: *mut c_void, cx: f32, cy: f32, color: u32) {
     let base = cy + 6.0;
     for (dx, h) in [(-4.0f32, 6.0f32), (0.0, 12.0), (4.0, 8.0)] {
@@ -280,12 +334,25 @@ pub(crate) unsafe fn tool_button(
     g: *mut c_void, hdc: HDC, r: winapi::shared::windef::RECT,
     text: &str, icon: Option<Icon>, on: bool, hot: bool,
 ) {
+    tool_button_ex(g, hdc, r, text, icon, on, hot, false, true);
+}
+
+/// 带禁用态与按压态的工具胶囊。禁用时文字/图标弱化为 t3，仍保留轮廓。
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn tool_button_ex(
+    g: *mut c_void, hdc: HDC, r: winapi::shared::windef::RECT,
+    text: &str, icon: Option<Icon>, on: bool, hot: bool, press: bool, enabled: bool,
+) {
     let x = r.left as f32;
     let y = r.top as f32;
     let w = (r.right - r.left) as f32;
     let h = (r.bottom - r.top) as f32;
-    let bg = if on {
+    let hot = hot && enabled;
+    let press = press && enabled;
+    let bg = if on && enabled {
         th().accent_soft
+    } else if press {
+        th().active_a
     } else if hot {
         fade_a(th().hover_a, hover_mix())
     } else {
@@ -296,11 +363,14 @@ pub(crate) unsafe fn tool_button(
     }
     // 设计稿 `.tool-btn{border:1px solid var(--line-2)}`：选中态背景 accent-soft 且无描边
     if !on {
-        stroke_round(g, x, y, w, h, h * 0.5, g_line2());
+        stroke_round(g, x, y, w, h, h * 0.5, if enabled { g_ctrl_line() } else { g_line() });
     }
-    let fg_text = if on { crate::theme::c_accent() }
-                  else if hot { c_text() } else { crate::theme::c_text2() };
-    let fg_icon = if on { g_accent() } else if hot { g_text() } else { g_text2() };
+    let fg_text = if !enabled { crate::theme::c_mute() }
+                  else if on { crate::theme::c_accent_text() }
+                  else if hot { c_text() } else { c_text2() };
+    let fg_icon = if !enabled { g_mute() }
+                  else if on { crate::theme::g_accent_text() }
+                  else if hot { g_text() } else { g_text2() };
     let fs = F_XS;
     let tw = text_w(hdc, text, fs, if on { W_SEMI } else { W_REG }) as f32;
     let iw = if icon.is_some() { 14.0 + 6.0 } else { 0.0 };
@@ -310,6 +380,37 @@ pub(crate) unsafe fn tool_button(
     }
     text_center_y(hdc, text, start + iw, y + h * 0.5, fg_text, fs,
                   if on { W_SEMI } else { W_REG });
+}
+
+/// 只读分段：展示当前生效值，不可点、无悬停/按压反馈。
+/// 与可点的 `segmented_group` 区分：激活项用柔和底 + 强调色文字，而不是实心色块。
+pub(crate) unsafe fn segmented_readonly(
+    g: *mut c_void, hdc: HDC, rects: &[winapi::shared::windef::RECT],
+    items: &[&str], active: usize,
+) {
+    if rects.is_empty() || rects.len() != items.len() {
+        return;
+    }
+    let first = rects[0];
+    let last = rects[rects.len() - 1];
+    let (x, y) = (first.left as f32 - 4.0, first.top as f32 - 4.0);
+    let w = (last.right - first.left) as f32 + 8.0;
+    let h = (first.bottom - first.top) as f32 + 8.0;
+    fill_round(g, x, y, w, h, R_MD, g_panel2());
+    stroke_round(g, x, y, w, h, R_MD, g_ctrl_line());
+    for (i, item) in items.iter().enumerate() {
+        let r = rects[i];
+        let (rx, ry) = (r.left as f32, r.top as f32);
+        let (rw, rh) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+        let (col, wt) = if i == active {
+            fill_round(g, rx, ry, rw, rh, R_SM, th().accent_soft);
+            (crate::theme::c_accent_text(), W_SEMI)
+        } else {
+            (crate::theme::c_mute(), W_REG)
+        };
+        let tw = text_w(hdc, item, F_XS, wt) as f32;
+        text_center_y(hdc, item, rx + (rw - tw) * 0.5, ry + rh * 0.5, col, F_XS, wt);
+    }
 }
 
 /// 播放时钟的栈上文本：逐行绘制不再为 `分:秒` 申请一次堆内存。
@@ -375,18 +476,17 @@ pub(crate) fn fmt_span(secs: u32, style: SpanStyle) -> String {
     }
 }
 
-/// 封面唯一回退链：有图按遮罩环绘制，无图使用给定渐变索引。
+/// 封面唯一回退链：有图按遮罩环绘制，无图统一灰色背景（不再按索引取彩色渐变）。
 /// `ring` 由调用处按所在表面与行状态计算，保证圆角边缘不露底色。
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn cover_or_gradient(
-    g: *mut c_void, s: &crate::state::State, ti: usize, grad_idx: usize,
+    g: *mut c_void, s: &crate::state::State, ti: usize, _grad_idx: usize,
     x: f32, y: f32, size: f32, radius: f32, ring: u32,
 ) {
     if let Some(c) = s.track_cover(ti) {
         c.paint_on(g, x, y, size, radius, ring);
     } else {
-        let (g1, g2) = crate::theme::cover_grad(grad_idx);
-        fill_round_grad(g, x, y, size, size, radius, g1, g2);
+        fill_round(g, x, y, size, size, radius, crate::theme::g_cover_empty());
     }
 }
 

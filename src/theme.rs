@@ -15,29 +15,37 @@ pub(crate) const fn argb(a: u8, r: u8, g: u8, b: u8) -> u32 {
 
 pub(crate) mod scale {
     // 圆角
+    /// 34px 行封面
+    pub(crate) const R_XS: f32 = 5.0;
     pub(crate) const R_SM: f32 = 6.0;
+    /// 44px 列表缩略图 / 队列页 38px 封面
+    pub(crate) const R_THUMB: f32 = 7.0;
     pub(crate) const R_MD: f32 = 8.0;
+    /// 菜单 / 小方块封面（10px）
+    pub(crate) const R_MENU: f32 = 10.0;
     pub(crate) const R_LG: f32 = 12.0;
     pub(crate) const R_XL: f32 = 14.0;
     pub(crate) const R_2XL: f32 = 16.0;
 
-    // 字号阶梯（小于 11 在 ClearType 下会发虚）
+    // 字号阶梯（小于 11 在 ClearType 下会发虚；10 只留给等宽时间码与极弱角标）
     pub(crate) const F_10: i32 = 10;
     pub(crate) const F_XS: i32 = 11;
     pub(crate) const F_SM: i32 = 12;
     pub(crate) const F_MD: i32 = 13;
     pub(crate) const F_LG: i32 = 14;
     pub(crate) const F_XL: i32 = 16;
-    pub(crate) const F_2XL: i32 = 17;
     pub(crate) const F_3XL: i32 = 20;
     pub(crate) const F_4XL: i32 = 23;
-    pub(crate) const F_HERO: i32 = 25;
     pub(crate) const F_DETAIL: i32 = 34;
     /// 沉浸页：歌名 / 当前歌词 / 邻近歌词 / 其他歌词
     pub(crate) const F_IMM_TITLE: i32 = 21;
     pub(crate) const F_LYRIC_CUR: i32 = 23;
     pub(crate) const F_LYRIC_NEAR: i32 = 17;
     pub(crate) const F_LYRIC: i32 = 14;
+    /// 封面 / 头像占位首字母（列表 44px / 网格头像 / 详情大图）
+    pub(crate) const F_AVATAR_LIST: i32 = 18;
+    pub(crate) const F_AVATAR_GRID: i32 = 34;
+    pub(crate) const F_AVATAR_DETAIL: i32 = 48;
 
     // 字重
     pub(crate) const W_REG: i32 = 400;
@@ -73,8 +81,22 @@ pub(crate) struct Theme {
     pub(crate) t3: (u8, u8, u8),
     pub(crate) accent: (u8, u8, u8),
     pub(crate) accent2: (u8, u8, u8),
+    /// 强调色大色块（按钮 / 开关 / 分段激活）填充的两端
+    pub(crate) accent_fill: (u8, u8, u8),
+    pub(crate) accent_fill2: (u8, u8, u8),
+    /// 强调色作为小文字 / 小图标时的可读变体（按深浅主题校正）
+    pub(crate) accent_text: (u8, u8, u8),
     pub(crate) accent_soft: u32,
     pub(crate) on_accent: (u8, u8, u8),
+    /// 卡片渐变两端（上亮下暗）
+    pub(crate) card_top: (u8, u8, u8),
+    pub(crate) card_bottom: (u8, u8, u8),
+    /// 控件边界（开关关闭态轨道、分段外框、输入框）：比 `line` 强一档
+    pub(crate) ctrl_line: (u8, u8, u8),
+    /// 无封面占位统一底色（不再按索引取彩色渐变）
+    pub(crate) cover_empty: (u8, u8, u8),
+    /// 强调色投影（Logo / 播放键）
+    pub(crate) shadow_accent: (u8, u8, u8),
     pub(crate) shadow_rgb: (u8, u8, u8),
     pub(crate) shadow_a: u8,
     pub(crate) scrim: u8,
@@ -105,8 +127,16 @@ pub(crate) static DARK_T: Theme = Theme {
     t3: (0x85, 0x8D, 0xA1),
     accent: (0x7C, 0x5C, 0xFF),
     accent2: (0x3E, 0xC8, 0xC4),
+    accent_fill: (0x7E, 0x5F, 0xFF),
+    accent_fill2: (0x3E, 0xC8, 0xC4),
+    accent_text: (0x99, 0x80, 0xFF),
     accent_soft: argb(36, 0x7C, 0x5C, 0xFF),
-    on_accent: (0xFF, 0xFF, 0xFF),
+    on_accent: (0x0B, 0x0C, 0x11),
+    card_top: (0x19, 0x1D, 0x29),
+    card_bottom: (0x12, 0x15, 0x1E),
+    ctrl_line: (0x3A, 0x3F, 0x4F),
+    cover_empty: (0x2A, 0x2F, 0x3B),
+    shadow_accent: (0x7C, 0x5C, 0xFF),
     shadow_rgb: (0, 0, 0),
     shadow_a: 46,
     scrim: 160,
@@ -133,8 +163,16 @@ pub(crate) static LIGHT_T: Theme = Theme {
     t3: (0x60, 0x68, 0x7C),
     accent: (0x7C, 0x5C, 0xFF),
     accent2: (0x3E, 0xC8, 0xC4),
+    accent_fill: (0x7E, 0x5F, 0xFF),
+    accent_fill2: (0x3E, 0xC8, 0xC4),
+    accent_text: (0x63, 0x49, 0xCB),
     accent_soft: argb(36, 0x7C, 0x5C, 0xFF),
-    on_accent: (0xFF, 0xFF, 0xFF),
+    on_accent: (0x0B, 0x0C, 0x11),
+    card_top: (0xFF, 0xFF, 0xFF),
+    card_bottom: (0xFA, 0xFB, 0xFE),
+    ctrl_line: (0xB4, 0xB9, 0xC4),
+    cover_empty: (0xD8, 0xDD, 0xE5),
+    shadow_accent: (0x7C, 0x5C, 0xFF),
     shadow_rgb: (0, 0, 0),
     shadow_a: 26,
     scrim: 184,
@@ -150,14 +188,55 @@ pub(crate) static LIGHT_T: Theme = Theme {
 pub(crate) static DARK_MODE: AtomicBool = AtomicBool::new(true);
 /// 强调色索引：0 星云紫（默认）/ 1 青 / 2 蓝 / 3 橙 / 4 粉
 pub(crate) static ACCENT_IDX: AtomicU8 = AtomicU8::new(0);
-/// 主色 + 副色（渐变第二端）
-pub(crate) type AccentPair = ((u8, u8, u8), (u8, u8, u8));
-pub(crate) const ACCENTS: [AccentPair; 5] = [
-    ((0x7C, 0x5C, 0xFF), (0x3E, 0xC8, 0xC4)),
-    ((0x3E, 0xC8, 0xC4), (0x7C, 0x5C, 0xFF)),
-    ((0x5B, 0x8D, 0xEF), (0x5C, 0xC8, 0xE8)),
-    ((0xE0, 0x79, 0x4E), (0xE8, 0xA2, 0x5C)),
-    ((0xE3, 0x6F, 0xA8), (0xA5, 0x6B, 0xFF)),
+/// 一组强调色的完整语义：
+/// - `main` / `second`：品牌色（图标点缀、进度条、竖条、Hero 渐变）
+/// - `fill` / `fill2`：大色块填充（主按钮、开关、分段激活），与 `on_fill` 保证 ≥ 4.5:1
+/// - `text_dark` / `text_light`：作为小文字 / 小图标时的可读变体（已按深浅主题校正 ≥ 4.5:1）
+#[derive(Clone, Copy)]
+pub(crate) struct AccentSpec {
+    pub(crate) main: (u8, u8, u8),
+    pub(crate) second: (u8, u8, u8),
+    pub(crate) fill: (u8, u8, u8),
+    pub(crate) fill2: (u8, u8, u8),
+    pub(crate) on_fill: (u8, u8, u8),
+    pub(crate) text_dark: (u8, u8, u8),
+    pub(crate) text_light: (u8, u8, u8),
+}
+
+/// 5 组强调色语义表：0 星云紫（默认）/ 1 青 / 2 蓝 / 3 橙 / 4 粉。
+/// 所有亮色强调都用深墨色文字压在色块上（现代高分屏按钮的常见做法），
+/// 小文字/图标则用按主题校正过的 `text_dark` / `text_light`。
+pub(crate) const ACCENTS: [AccentSpec; 5] = [
+    AccentSpec {
+        main: (0x7C, 0x5C, 0xFF), second: (0x3E, 0xC8, 0xC4),
+        fill: (0x7E, 0x5F, 0xFF), fill2: (0x3E, 0xC8, 0xC4),
+        on_fill: (0x0B, 0x0C, 0x11),
+        text_dark: (0x99, 0x80, 0xFF), text_light: (0x63, 0x49, 0xCB),
+    },
+    AccentSpec {
+        main: (0x3E, 0xC8, 0xC4), second: (0x7C, 0x5C, 0xFF),
+        fill: (0x3E, 0xC8, 0xC4), fill2: (0x7E, 0x5F, 0xFF),
+        on_fill: (0x0B, 0x0C, 0x11),
+        text_dark: (0x3E, 0xC8, 0xC4), text_light: (0x23, 0x70, 0x6E),
+    },
+    AccentSpec {
+        main: (0x5B, 0x8D, 0xEF), second: (0x5C, 0xC8, 0xE8),
+        fill: (0x5B, 0x8D, 0xEF), fill2: (0x5C, 0xC8, 0xE8),
+        on_fill: (0x0B, 0x0C, 0x11),
+        text_dark: (0x69, 0x97, 0xF0), text_light: (0x3F, 0x61, 0xA5),
+    },
+    AccentSpec {
+        main: (0xE0, 0x79, 0x4E), second: (0xE8, 0xA2, 0x5C),
+        fill: (0xE0, 0x79, 0x4E), fill2: (0xE8, 0xA2, 0x5C),
+        on_fill: (0x0B, 0x0C, 0x11),
+        text_dark: (0xE1, 0x7C, 0x51), text_light: (0x95, 0x50, 0x34),
+    },
+    AccentSpec {
+        main: (0xE3, 0x6F, 0xA8), second: (0xA5, 0x6B, 0xFF),
+        fill: (0xE3, 0x6F, 0xA8), fill2: (0xA5, 0x6B, 0xFF),
+        on_fill: (0x0B, 0x0C, 0x11),
+        text_dark: (0xE3, 0x71, 0xA9), text_light: (0x96, 0x49, 0x6F),
+    },
 ];
 
 /// 歌单 5 色主题色（与原型 `playlistToneList()` 一致），新建时按数量循环。
@@ -169,6 +248,11 @@ pub(crate) const PLAYLIST_TONES: [(u8, u8, u8); 5] = [
     (0xD9, 0xC9, 0x86),
 ];
 
+/// 歌单粉彩色块上的前景（深墨色）：白图标在粉彩底上只有约 1.7:1，墨色约 8–10:1。
+pub(crate) const PLAYLIST_INK: (u8, u8, u8) = (0x1B, 0x1F, 0x2B);
+
+pub(crate) fn g_playlist_ink() -> u32 { ga(255, PLAYLIST_INK) }
+
 pub(crate) fn playlist_tone(i: u8) -> (u8, u8, u8) {
     PLAYLIST_TONES[(i as usize) % PLAYLIST_TONES.len()]
 }
@@ -177,17 +261,24 @@ pub(crate) fn g_playlist_tone(i: u8) -> u32 {
     ga(255, playlist_tone(i))
 }
 
+/// 按 (深浅主题, 强调色下标) 构造完整调色板：纯函数，th() 与单测共用。
+pub(crate) fn themed(dark: bool, accent_idx: usize) -> Theme {
+    let mut t = if dark { DARK_T } else { LIGHT_T };
+    let sp = &ACCENTS[accent_idx.min(ACCENTS.len() - 1)];
+    t.accent = sp.main;
+    t.accent2 = sp.second;
+    t.accent_fill = sp.fill;
+    t.accent_fill2 = sp.fill2;
+    t.on_accent = sp.on_fill;
+    t.accent_text = if dark { sp.text_dark } else { sp.text_light };
+    t.accent_soft = argb(36, sp.main.0, sp.main.1, sp.main.2);
+    t.shadow_accent = sp.main;
+    t
+}
+
 /// 当前调色板。按值返回，调用方照常用 `th().xxx`。
 pub(crate) fn th() -> Theme {
-    let mut t = if DARK_MODE.load(Ordering::Relaxed) { DARK_T } else { LIGHT_T };
-    let idx = (ACCENT_IDX.load(Ordering::Relaxed) as usize).min(ACCENTS.len() - 1);
-    if idx > 0 {
-        let (a, b) = ACCENTS[idx];
-        t.accent = a;
-        t.accent2 = b;
-        t.accent_soft = argb(36, a.0, a.1, a.2);
-    }
-    t
+    themed(DARK_MODE.load(Ordering::Relaxed), ACCENT_IDX.load(Ordering::Relaxed) as usize)
 }
 
 /// 两色混合（GDI 文字无 alpha，淡色只能混进底色）。
@@ -209,7 +300,8 @@ pub(crate) fn set_accent(i: u8) {
 }
 
 /// 封面占位渐变：与设计稿的 8 组线性渐变一一对应。
-pub(crate) const COVER_GRADS: [AccentPair; 8] = [
+type GradEnds = ((u8, u8, u8), (u8, u8, u8));
+pub(crate) const COVER_GRADS: [GradEnds; 8] = [
     ((0xC8, 0x7A, 0x62), (0x5B, 0x33, 0x45)),
     ((0x5D, 0x86, 0xB8), (0x24, 0x36, 0x54)),
     ((0x8B, 0x6F, 0xD8), (0x36, 0x26, 0x5C)),
@@ -219,12 +311,6 @@ pub(crate) const COVER_GRADS: [AccentPair; 8] = [
     ((0x6E, 0x8F, 0xD8), (0x26, 0x31, 0x58)),
     ((0x8E, 0x95, 0xAD), (0x32, 0x36, 0x49)),
 ];
-
-/// 取第 `i` 组封面占位渐变的两个 GDI+ 颜色（ARGB）。
-pub(crate) fn cover_grad(i: usize) -> (u32, u32) {
-    let (a, b) = COVER_GRADS[i % COVER_GRADS.len()];
-    (ga(255, a), ga(255, b))
-}
 
 /// GDI COLORREF (0x00BBGGRR).
 pub(crate) fn rgb(c: (u8, u8, u8)) -> u32 {
@@ -245,17 +331,23 @@ pub(crate) fn g_bg() -> u32 { ga(255, th().bg) }
 pub(crate) fn g_panel() -> u32 { ga(255, th().panel) }
 pub(crate) fn g_panel2() -> u32 { ga(255, th().panel2) }
 /// 卡片渐变的两端（上亮下暗），用于 `widgets::card` 给面板加一点体积感。
-pub(crate) fn g_card_top() -> u32 {
-    if is_dark() { ga(255, (0x19, 0x1D, 0x29)) } else { ga(255, (0xFF, 0xFF, 0xFF)) }
-}
-pub(crate) fn g_card_bottom() -> u32 {
-    if is_dark() { ga(255, (0x12, 0x15, 0x1E)) } else { ga(255, (0xFA, 0xFB, 0xFE)) }
-}
+pub(crate) fn g_card_top() -> u32 { ga(255, th().card_top) }
+pub(crate) fn g_card_bottom() -> u32 { ga(255, th().card_bottom) }
 pub(crate) fn g_text() -> u32 { ga(255, th().t1) }
 pub(crate) fn g_text2() -> u32 { ga(255, th().t2) }
 pub(crate) fn g_mute() -> u32 { ga(255, th().t3) }
+/// 品牌强调色：进度条、竖条、平衡器等装饰性图元。
 pub(crate) fn g_accent() -> u32 { ga(255, th().accent) }
 pub(crate) fn g_accent2() -> u32 { ga(255, th().accent2) }
+/// 大色块填充（主按钮 / 开关 / 分段激活），与 `g_on_accent()` 保证对比度。
+pub(crate) fn g_accent_fill() -> u32 { ga(255, th().accent_fill) }
+pub(crate) fn g_accent_fill2() -> u32 { ga(255, th().accent_fill2) }
+/// 中性表面上的强调色小图标 / 描边请用这个可读变体。
+pub(crate) fn g_accent_text() -> u32 { ga(255, th().accent_text) }
+pub(crate) fn g_ctrl_line() -> u32 { ga(255, th().ctrl_line) }
+
+/// 无封面占位统一灰色底（GDI+ ARGB）；所有空封面一律用它，不再用彩色渐变。
+pub(crate) fn g_cover_empty() -> u32 { ga(255, th().cover_empty) }
 pub(crate) fn g_on_accent() -> u32 { ga(255, th().on_accent) }
 pub(crate) fn g_line() -> u32 { th().line_a }
 pub(crate) fn g_line2() -> u32 { th().line2_a }
@@ -273,8 +365,8 @@ pub(crate) fn c_text2() -> u32 { rgb(th().t2) }
 
 pub(crate) fn c_mute() -> u32 { rgb(th().t3) }
 
-/// GDI 文字用的强调色（COLORREF）。图标必须用 `g_accent()`（GDI+ ARGB）。
-pub(crate) fn c_accent() -> u32 { rgb(th().accent) }
+/// 中性表面上的强调色小文字请用可读变体（已按深浅主题校正 ≥ 4.5:1）。
+pub(crate) fn c_accent_text() -> u32 { rgb(th().accent_text) }
 
 /// GDI 文字用的主色上的前景（COLORREF）。
 pub(crate) fn c_on_accent() -> u32 { rgb(th().on_accent) }
@@ -285,16 +377,26 @@ pub(crate) fn c_on_accent() -> u32 { rgb(th().on_accent) }
 /// 传 `ga(255, (255,255,255))` 会被 `SetTextColor` 当成 `0xFFFFFF` BGR → 渲染成纯黑。
 pub(crate) fn c_on_grad() -> u32 { rgb((255, 255, 255)) }
 
-/// 渐变底上的次级文字（COLORREF）：白按 `keep` 比例与渐变色预混。
-///
-/// 设计稿用 `opacity:.82/.85`；GDI 文字没有 alpha，只能把白混进底色。
-/// 渐变中段取 `blend(accent, accent2, .5)`，与 Hero/Banner 的实际中间色一致。
-pub(crate) fn c_on_grad_soft(keep: f32) -> u32 {
-    let t = th();
-    let mid = blend(t.accent, t.accent2, 0.5);
-    rgb(blend(mid, (255, 255, 255), keep))
+/// 渐变底上的次级文字（COLORREF）：白按 `keep` 比例与给定中点色预混。
+/// GDI 文字没有 alpha，只能把白混进底色；中点必须传**实际绘制的渐变中点**，
+/// 否则详情 Banner 用封面渐变时会拿到错误的底色（青色底上混出紫调灰字）。
+pub(crate) fn on_grad_soft_rgb(mid: (u8, u8, u8), keep: f32) -> (u8, u8, u8) {
+    blend(mid, (255, 255, 255), keep)
 }
 
+pub(crate) fn c_on_grad_soft_of(mid: (u8, u8, u8), keep: f32) -> u32 {
+    rgb(on_grad_soft_rgb(mid, keep))
+}
+
+/// 图标版渐变底柔色（GDI+ ARGB，alpha 被图标字体忽略，只取 RGB）。
+pub(crate) fn g_on_grad_soft_of(mid: (u8, u8, u8), keep: f32) -> u32 {
+    ga(255, on_grad_soft_rgb(mid, keep))
+}
+
+/// 两色渐变的中间色：用于文字预混与压暗强度估算。
+pub(crate) fn grad_mid(a: (u8, u8, u8), b: (u8, u8, u8)) -> (u8, u8, u8) {
+    blend(a, b, 0.5)
+}
 
 /// translucent ink overlay (hover / pressed / dividers)
 pub(crate) fn hov(a: u8) -> u32 {
@@ -333,11 +435,15 @@ pub(crate) fn compose(base: (u8, u8, u8), over: u32) -> u32 {
 }
 
 /// 列表行 / 卡片在悬停、选中后的实际表面色（用于封面遮罩环）。
-pub(crate) fn g_row_surface(hover: bool, picked: bool, held: bool) -> u32 {
+/// `k` 是 hover 淡入进度：行底按 `hover_mix` 淡入时，环色必须同步缩放，
+/// 否则过渡途中环比行底偏亮/偏暗。
+pub(crate) fn g_row_surface_mix(hover: bool, picked: bool, held: bool, k: f32) -> u32 {
     let over = if held || picked {
         th().active_a
     } else if hover {
-        th().hover_a
+        let h = th().hover_a;
+        let a = (((h >> 24) & 0xFF) as f32 * k.clamp(0.0, 1.0)) as u32;
+        (h & 0x00FF_FFFF) | (a << 24)
     } else {
         0
     };
@@ -345,15 +451,23 @@ pub(crate) fn g_row_surface(hover: bool, picked: bool, held: bool) -> u32 {
 }
 
 /// 面板内部行（队列小窗）的表面色。
-pub(crate) fn g_panel_surface(hover: bool, picked: bool, held: bool) -> u32 {
+pub(crate) fn g_panel_surface_mix(hover: bool, picked: bool, held: bool, k: f32) -> u32 {
     let over = if held || picked {
         th().active_a
     } else if hover {
-        th().hover_a
+        let h = th().hover_a;
+        let a = (((h >> 24) & 0xFF) as f32 * k.clamp(0.0, 1.0)) as u32;
+        (h & 0x00FF_FFFF) | (a << 24)
     } else {
         0
     };
     compose(th().panel, over)
+}
+
+/// 卡片渐变中点的表面色：搜索卡、底栏等渐变容器上的封面遮罩环用它。
+pub(crate) fn g_card_mid() -> u32 {
+    let t = th();
+    ga(255, blend(t.card_top, t.card_bottom, 0.5))
 }
 
 /// 搜索框胶囊与原生 EDIT 必须共用同一个填充色，否则控件边缘会露出接缝。
@@ -386,10 +500,52 @@ mod tests {
             let (a, b) = (lum(fg), lum(bg));
             (a.max(b) + 0.05) / (a.min(b) + 0.05)
         };
-        for t in [DARK_T, LIGHT_T] {
-            assert!(ratio(t.t2, t.bg) >= 5.0, "t2 contrast on bg too low");
-            assert!(ratio(t.t3, t.bg) >= 4.5, "t3 contrast on bg too low");
-            assert!(ratio(t.t3, t.panel) >= 4.5, "t3 contrast on panel too low");
+        let unpack = |c: u32| -> (u8, u8, u8) {
+            (((c >> 16) & 0xFF) as u8, ((c >> 8) & 0xFF) as u8, (c & 0xFF) as u8)
+        };
+        // 5 组强调色 × 深浅主题：正文、弱文字、强调色文字（含 accent_soft 叠层）、
+        // 大色块上的前景都要达标；旧测试只覆盖默认主题的 t2/t3 对 bg/panel。
+        for dark in [true, false] {
+            for i in 0..ACCENTS.len() {
+                let t = themed(dark, i);
+                assert!(ratio(t.t2, t.bg) >= 5.0, "dark={dark} acc={i} t2 on bg");
+                for surf in [t.bg, t.panel, t.panel2] {
+                    assert!(ratio(t.t3, surf) >= 4.5,
+                        "dark={dark} acc={i} t3 on {surf:?}: {}", ratio(t.t3, surf));
+                    assert!(ratio(t.accent_text, surf) >= 4.5,
+                        "dark={dark} acc={i} accent_text on {surf:?}: {}", ratio(t.accent_text, surf));
+                    let soft = unpack(compose(surf, t.accent_soft));
+                    assert!(ratio(t.accent_text, soft) >= 4.5,
+                        "dark={dark} acc={i} accent_text on accent_soft/{surf:?}: {}",
+                        ratio(t.accent_text, soft));
+                }
+                assert!(ratio(t.on_accent, t.accent_fill) >= 4.5,
+                    "dark={dark} acc={i} on_accent on fill: {}", ratio(t.on_accent, t.accent_fill));
+                assert!(ratio(t.on_accent, t.accent_fill2) >= 4.5,
+                    "dark={dark} acc={i} on_accent on fill2: {}", ratio(t.on_accent, t.accent_fill2));
+                // 控件边界与卡片表面至少可辨（不再淡到看不见）
+                assert!(ratio(t.card_top, t.bg) >= 1.08,
+                    "dark={dark} acc={i} card top blends into bg");
+                assert!(ratio(t.ctrl_line, t.panel) >= 1.5,
+                    "dark={dark} acc={i} ctrl_line too faint: {}",
+                    ratio(t.ctrl_line, t.panel));
+            }
+        }
+    }
+
+    #[test]
+    fn playlist_tone_ink_is_readable_on_every_tone() {
+        fn lum(c: (u8, u8, u8)) -> f32 {
+            let f = |v: u8| {
+                let s = v as f32 / 255.0;
+                if s <= 0.03928 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * f(c.0) + 0.7152 * f(c.1) + 0.0722 * f(c.2)
+        }
+        for tone in PLAYLIST_TONES {
+            let (a, b) = (lum(PLAYLIST_INK), lum(tone));
+            let r = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(r >= 4.5, "playlist ink on {tone:?}: {r}");
         }
     }
 }

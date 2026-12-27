@@ -60,12 +60,16 @@ impl State {
         if q == self.search_query {
             return;
         }
+        let was_search = !self.search_query.is_empty();
         self.search_query = q;
         self.search_terms = self.search_query.split_whitespace()
             .map(|t| t.to_lowercase()).collect();
         self.rebuild_search();
+        // 进入 / 退出搜索态做一次页面过渡；输入过程中查询词变化不重复触发
+        if was_search != !self.search_query.is_empty() {
+            self.anim_page_at = crate::anim::now_ms();
+        }
         self.scroll_list = 0.0;
-        self.scroll_list_t = 0.0;
         self.hover_search_artist = None;
         self.hover_search_album = None;
     }
@@ -80,7 +84,6 @@ impl State {
     pub(crate) fn set_folder_filter(&mut self, dir: Option<String>) {
         self.folder_filter = dir;
         self.scroll_list = 0.0;
-        self.scroll_list_t = 0.0;
         // the queue belonged to the old set; the next shuffle rebuilds it
         self.shuffle.clear();
         self.shuffle_pos = 0;
@@ -234,7 +237,6 @@ impl State {
         v = v.max(0.0);
         if v != self.scroll_list {
             self.scroll_list = v;
-            self.scroll_list_t = v;
         }
     }
 
@@ -307,10 +309,6 @@ impl State {
     pub(crate) fn push_track(&mut self, t: Track) {
         self.tracks.push(t);
         self.alive.push(true);
-    }
-
-    pub(crate) fn album_of_current(&self) -> Option<usize> {
-        self.current.and_then(|i| self.tracks.get(i)).map(|t| t.album_idx)
     }
 
     pub(crate) fn album_key_of_idx(&self, ai: usize) -> Option<u64> {
@@ -442,7 +440,6 @@ impl State {
             if v == View::Settings {
                 self.settings_page = 0;
                 self.scroll_list = 0.0;
-                self.scroll_list_t = 0.0;
             }
             // the folder filter belongs to 本地音乐; the other lists are global.
             // Album pages keep it so going "back" returns to the same folder.
@@ -458,7 +455,6 @@ impl State {
             self.sel_clear();
             // 换视图从顶部开始，和主流播放器一致；也让旧偏移不会留在新列表上
             self.scroll_list = 0.0;
-            self.scroll_list_t = 0.0;
             self.rebuild_view_order();
         }
     }
@@ -474,7 +470,6 @@ impl State {
             self.view = v;
             self.anim_page_at = crate::anim::now_ms();
             self.scroll_list = 0.0;
-            self.scroll_list_t = 0.0;
             self.rebuild_view_order();
         }
     }
@@ -490,14 +485,11 @@ impl State {
             self.view = v;
             self.anim_page_at = crate::anim::now_ms();
             self.scroll_list = 0.0;
-            self.scroll_list_t = 0.0;
             self.rebuild_view_order();
         }
     }
 
-    /// 时间驱动的追赶（§2.3.4）：目标 `target` 变了就从当前值重新起算，
-    /// 否则按时长 `dur` 从起点插到目标。返回 true = 还没跑完。
-    #[allow(clippy::too_many_arguments)]
+    /// 移除路径已不存在的曲目（重扫删除文件）。
     pub(crate) fn kill_tracks_by_path(&mut self, gone: &HashSet<String>) -> bool {
         if gone.is_empty() {
             return false;

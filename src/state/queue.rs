@@ -117,7 +117,6 @@ impl State {
     /// 队列弹窗滚轮：同 wheel_grid，立即到位。
     pub(crate) fn wheel_queue(&mut self, dy: f32, max: f32) {
         self.queue_scroll = (self.queue_scroll + dy).clamp(0.0, max);
-        self.queue_scroll_t = self.queue_scroll;
         self.scroll_hold = 12;
     }
 
@@ -194,7 +193,6 @@ impl State {
         self.queue_selected = None;
         self.queue_drag = None;
         self.queue_scroll = 0.0;
-        self.queue_scroll_t = 0.0;
     }
 
     /// Reshuffle the **queue**, not the visible list: the queue is what the user

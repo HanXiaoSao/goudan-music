@@ -27,8 +27,24 @@ let (x, y) = logical_xy(pt.x, pt.y);
         return;
     }
     let mut s = state.borrow_mut();
+    if let Some(d) = s.scroll_drag {
+        // 滚动条拖拽：按指针位置换算滚动值（与绘制同源几何）
+        let g = crate::ui::scroll::BarGeom {
+            track_x: d.track_x, top: d.top, view_h: d.view_h,
+            thumb_y: 0.0, thumb_h: d.thumb_h, max: d.max,
+        };
+        let v = crate::ui::scroll::scroll_for_y(&g, y - d.grab_dy);
+        crate::ui::content::apply_scroll(&mut s, d.queue, v);
+        drop(s);
+        unsafe {
+            crate::window_proc::set_cursor_kind(3);
+            crate::render::invalidate_logical(ch, std::ptr::null(), 0);
+        }
+        return;
+    }
     if s.queue_drag.is_some() {
         // 队列行拖拽：只更新落点，松手才真正重排
+        crate::window_proc::set_cursor_kind(2);
         let n = s.queue_display().len();
         let top = l.queue_list_top();
         let row_h = l.queue_row_h();
@@ -49,12 +65,12 @@ let mut s = state.borrow_mut();
 // 悬浮提示跟随指针：只存锚点，文案与位置由 ui::tip 派生
 s.tip_x = x;
 s.tip_y = y;
-// 滚动条：贴着内容区右缘 14px，内容溢出时才算"在上面"
-let over_scroll = x >= l.main_x + l.main_w - 16.0
-    && x <= l.main_x + l.main_w
-    && y >= l.view_top()
-    && y <= l.main_y + l.main_h
-    && crate::ui::content::scroll_max(&s, &l) > 0.5;
+// 滚动条：贴着滚动条轨道热区（主区 / 设置页 / 队列小窗同一份几何）
+let over_scroll = match crate::ui::content::scroll_bar(&s, &l) {
+    Some((_, g)) => crate::ui::scroll::hit_zone(&g, x, y),
+    None => false,
+};
+let scroll_dirty = s.scroll_hover != over_scroll;
 s.scroll_hover = over_scroll;
 // 进度轨：上下各放 8px 命中带，悬浮时加粗并出现进度点
 let (pgx, pgy, pgw, pgph) = l.progress();
@@ -95,7 +111,8 @@ let title_dirty = btn_scope & crate::ticker::DIRTY_TITLE != 0
 let bar_dirty = !overlay && ((btn_scope & crate::ticker::DIRTY_BAR != 0 && btn_changed)
     || s.queue_hover != h.queue_row || s.hover_prog != over_prog);
 let side_dirty = !overlay && (s.hover_nav != h.nav || s.hover_nav_folder != h.nav_folder
-    || s.hover_side_pl != h.pl_item);
+    || s.hover_side_pl != h.pl_item
+    || (btn_changed && btn_scope & crate::ticker::DIRTY_SIDE != 0));
 let main_dirty = !overlay && (
     s.hover_row != h.row
     || s.hover_pl != pl_hover
@@ -129,7 +146,9 @@ let hover_changed = btn_changed || s.hover_nav != h.nav
 let animate_hover = btn_scope
         & (crate::ticker::DIRTY_TITLE | crate::ticker::DIRTY_BAR | crate::ticker::DIRTY_SIDE) != 0
     || s.hover_nav != h.nav || s.hover_nav_folder != h.nav_folder
-    || s.hover_side_pl != h.pl_item;
+    || s.hover_side_pl != h.pl_item
+    // 网格卡片悬停：角标与卡片叠层按 hover_mix 淡入（行悬停仍然即时，避免扫列表掉帧）
+    || s.hover_card != card_hover;
 if hover_changed && animate_hover {
     s.hover_at = crate::anim::now_ms();
     s.hover_scope = if overlay {
@@ -152,10 +171,30 @@ s.hover_card = card_hover;
 s.hover_side_pl = h.pl_item;
 s.hover_folder = h.folder;
 s.hover_nav_folder = h.nav_folder;
+// 指针形状：可点 = 手型（1）；队列拖拽 = 移动（2）；滑块 / 进度轨 / 滚动条 = 左右调整（3）
+let dragging = s.queue_drag.is_some();
+let slider_active = s.drag_slider.is_some() || s.scroll_drag.is_some();
+let interactive = h.row.is_some() || h.queue_row.is_some() || h.card_idx.is_some()
+    || h.card_play.is_some() || h.pl_item.is_some() || h.nav != 0
+    || h.nav_folder.is_some() || h.folder.is_some()
+    || h.search_artist.is_some() || h.search_album.is_some()
+    || (h.btn != 0 && h.btn != crate::ui::ids::CAPTION);
+let cursor_kind = if dragging { 2 }
+    else if slider_active || over_prog || over_scroll { 3 }
+    else if interactive { 1 } else { 0 };
+crate::window_proc::set_cursor_kind(cursor_kind);
 let immersive = s.immersive;
+let queue_open_now = s.queue_open;
 unsafe { refresh_tip(ch, &s, &l); }
 drop(s);
 unsafe {
+    if scroll_dirty && !immersive {
+        if queue_open_now {
+            crate::render::invalidate_logical(ch, &l.queue_rect(), 0);
+        } else {
+            crate::render::invalidate_logical(ch, &l.main_panel(), 0);
+        }
+    }
     if overlay {
         // 弹层开着时只有弹层自身的悬停变化需要重画；静止的鼠标拖动不产生帧。
         if overlay_hover {

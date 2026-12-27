@@ -7,14 +7,14 @@ use winapi::shared::windef::HDC;
 
 use crate::layout::{Layout, COL_DUR, COL_GAP, COL_IDX, COL_PAD, THEAD_H, card_row_h, list_row_h};
 use crate::render::gfx::{
-    clip_end, draw_icon, fill_round, fill_round_grad, fill_round_grad_v, label, label_top, text,
+    clip_end, draw_icon, fill_round, fill_round_grad_v, label, label_top, text,
     text_center_y, text_w,
 };
 use crate::render::elevate::{elevate, Level};
 use crate::state::State;
 use crate::theme::scale::*;
 use crate::theme::{
-    c_mute, c_on_grad, c_on_grad_soft, c_text, ga, th,
+    c_mute, c_on_grad, c_on_grad_soft_of, c_text, c_text2, ga, th,
 };
 use crate::ui::icons::Icon;
 use crate::ui::list::{track_row, RowIcon, TrackRow};
@@ -49,7 +49,7 @@ pub(crate) unsafe fn draw_table_header_g(g: *mut c_void, hdc: HDC, top: f32,
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn draw_song_rows(
     g: *mut c_void, hdc: HDC, s: &State, l: &Layout,
-    top: f32, rows: &[usize], row_h: f32, can_remove: bool,
+    top: f32, rows: &[usize], row_h: f32, can_remove: bool, add_pl: Option<usize>,
     clip_top: f32, clip_h: f32,
 ) {
     if rows.is_empty() || clip_h <= 0.0 { return; }
@@ -75,7 +75,9 @@ pub(crate) unsafe fn draw_song_rows(
             hover: s.hover_row == Some(i),
             picked: s.selected == Some(ti) || s.sel.contains(&ti),
             held: s.pressed_row == Some(i),
-            icon: if can_remove { RowIcon::Remove } else { RowIcon::None },
+            icon: if let Some(pi) = add_pl {
+                if s.playlist_contains(pi, ti) { RowIcon::Added } else { RowIcon::Add }
+            } else if can_remove { RowIcon::Remove } else { RowIcon::None },
             index: i as u32 + 1,
             cover: s.track_cover(ti).map(|c| (c.img, c.px)),
             highlight: None,
@@ -89,7 +91,7 @@ pub(crate) unsafe fn draw_song_rows(
 pub(crate) unsafe fn draw_song_table(
     g: *mut c_void, hdc: HDC, s: &State, l: &Layout,
     table_top: f32, view_h: f32, row_h: f32, list: &[usize],
-    can_remove: bool, empty_text: &str,
+    can_remove: bool, add_pl: Option<usize>, empty_text: &str,
 ) {
     let (tx, ax, alx, right) = l.cols();
     let x0 = l.content_left();
@@ -105,15 +107,10 @@ pub(crate) unsafe fn draw_song_table(
         return;
     }
 
-    draw_song_rows(g, hdc, s, l, list_top - scroll, list, row_h, can_remove,
+    draw_song_rows(g, hdc, s, l, list_top - scroll, list, row_h, can_remove, add_pl,
                    list_top, view_h);
     scroll::bar(g, l, list_top, view_h, scroll, max_scroll, content,
                 s.scroll_fade, s.scroll_hover);
-}
-
-/// 当前曲目的封面（按曲目自身封面 key：无标签曲目也能显示各自的封面）。
-fn current_cover(s: &State) -> Option<&crate::render::cover::Cover> {
-    s.current.and_then(|ti| s.track_cover(ti))
 }
 
 /// 居中截断文字（居中版 `label`，用于网格卡片的名字 / 副标题）。
@@ -127,130 +124,40 @@ unsafe fn label_center(hdc: HDC, txt: &str, cx: f32, cy: f32, max_w: f32,
 }
 
 /// 卡片 hover 播放角标：accent 实心圆 + 白色 play（设计稿 `.play-badge`）。
+/// 按 hover_mix 淡入，网格卡片悬停时不再瞬间弹出。
 unsafe fn draw_play_badge(g: *mut c_void, hdc: HDC, r: winapi::shared::windef::RECT, icon: f32) {
+    let k = widgets::hover_mix();
     let (x, y) = (r.left as f32, r.top as f32);
     let w = (r.right - r.left) as f32;
-    fill_round(g, x, y, w, w, w * 0.5, crate::theme::g_accent());
-    draw_icon(g, hdc, Icon::Play, x + w * 0.5 + 0.5, y + w * 0.5, icon,
-              crate::theme::g_on_accent());
+    fill_round(g, x, y, w, w, w * 0.5, ga((255.0 * k) as u8, th().accent));
+    if k > 0.5 {
+        draw_icon(g, hdc, Icon::Play, x + w * 0.5 + 0.5, y + w * 0.5, icon,
+                  crate::theme::g_on_accent());
+    }
 }
 
-/// 首页问候语：用户名来自系统环境变量（取不到时退回「晚上好」）
-fn hello_title() -> String {
-    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let name = NAME.get_or_init(|| {
-        std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default()
-    });
-    if name.trim().is_empty() { "晚上好".to_string() }
-    else { format!("晚上好，{}", name.trim()) }
-}
-
-/// 列表态悬停时缩略图上的深色播放遮罩（设计稿 `.list-item .thumb .play-badge`）
+/// 列表态悬停时缩略图上的深色播放遮罩（设计稿 `.list-item .thumb .play-badge`）。
+/// 遮罩按 hover_mix 淡入；图标在遮罩过半后出现，避免在亮图上先露出黑/白块。
 unsafe fn thumb_hover_overlay(g: *mut c_void, hdc: HDC, x: f32, cy: f32, size: f32, radius: f32) {
-    fill_round(g, x, cy - size * 0.5, size, size, radius, ga(107, (0, 0, 0)));
-    draw_icon(g, hdc, Icon::Play, x + size * 0.5 + 0.5, cy, 18.0, ga(255, (255, 255, 255)));
+    let k = widgets::hover_mix();
+    fill_round(g, x, cy - size * 0.5, size, size, radius, ga((107.0 * k) as u8, (0, 0, 0)));
+    if k > 0.5 {
+        draw_icon(g, hdc, Icon::Play, x + size * 0.5 + 0.5, cy, 18.0, ga(255, (255, 255, 255)));
+    }
 }
 
-/// 首页：问候语 + Hero（继续收听）+ 全部歌曲。
+/// 首页：直接展示全部歌曲列表（不再有问候语与「继续收听」Hero 栏）。
 pub(crate) unsafe fn draw_home(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     if s.order.is_empty() && s.folder_filter.is_none() {
         crate::ui::content::draw_empty_state(g, hdc, s, l, "还没有音乐",
             "添加音乐文件夹，开始构建你的曲库。", true);
         return;
     }
-
     let x = l.content_left();
-    let w = l.content_w();
-    let top = l.view_top();
-    let view_h = l.main_h;
-
-    // 整页统一滚动：问候 / Hero / 标题 / 表头 / 行都减同一个 scroll
-    let max = l.home_max_scroll(s.order.len());
-    let scroll = s.scroll_list.clamp(0.0, max).round();
-    let clip = scroll::main_clip(g, hdc, l, top, view_h);
-
-    // 问候：计数跟实测标题宽 + 10，不写死偏移
-    let hello = hello_title();
-    widgets::title_with_meta(hdc, x, l.home_hello_y() - scroll, &hello,
-                             &format!("为你准备了 {} 首歌", s.alive_count()), w);
-
-    // ---- Hero 卡 -----------------------------------------------------------
-    let hg = l.hero_inner(scroll);
-    let hy = hg.y;
-    let (c1, c2) = (th().accent, th().accent2);
-    fill_round_grad(g, hg.x, hy, hg.w, hg.h, R_XL, ga(255, c1), ga(255, c2));
-    // 顶部微亮 + 底部压暗：同色系渐变也能有体积感
-    fill_round_grad_v(g, hg.x, hy, hg.w, hg.h, R_XL,
-                      ga(26, (255, 255, 255)), ga(0, (255, 255, 255)));
-    fill_round_grad_v(g, hg.x, hy, hg.w, hg.h, R_XL, ga(0, (0, 0, 0)), ga(40, (0, 0, 0)));
-
-    let (cur_title, cur_artist, cur_album) = s.current.and_then(|i| s.tracks.get(i))
-        .map(|t| (t.title.clone(),
-                  if t.artist.is_empty() { "未知艺术家".to_string() } else { t.artist.clone() },
-                  t.album.clone()))
-        .unwrap_or_else(|| ("从列表中选择一首开始".to_string(), String::new(), String::new()));
-
-    // 「继续收听」胶囊：设计稿 `padding 5px 10px`、图标 12、gap 6、字号 10/600
-    {
-        let tw = text_w(hdc, "继续收听", F_10, W_SEMI) as f32;
-        let tag_w = 10.0 + 12.0 + 6.0 + tw + 10.0;
-        let tag_x = hg.x + hg.pad;
-        let tag_y = hy + 26.0;
-        fill_round(g, tag_x, tag_y, tag_w, 22.0, 11.0, ga(46, (255, 255, 255)));
-        draw_icon(g, hdc, Icon::Play, tag_x + 10.0 + 6.0, tag_y + 11.0, 12.0,
-                  ga(255, (255, 255, 255)));
-        text_center_y(hdc, "继续收听", tag_x + 10.0 + 12.0 + 6.0, tag_y + 11.0,
-                      c_on_grad(), F_10, W_SEMI);
-    }
-
-    label_top(hdc, &cur_title, hg.x + hg.pad, hy + 56.0, hg.text_w,
-              c_on_grad(), F_HERO, W_BOLD);
-    let sub = if cur_album.is_empty() { cur_artist.clone() }
-              else if cur_artist.is_empty() { cur_album.clone() }
-              else { format!("{cur_artist} · {cur_album}") };
-    label(hdc, &sub, hg.x + hg.pad, hy + 104.0, hg.text_w,
-          c_on_grad_soft(0.82), F_SM, W_REG);
-
-    // 按钮：白色主按钮 + 半透明次按钮（宽度按文字实测，几何来自 layout）
-    let (play_txt, play_icon) = if s.playing { ("暂停", Icon::Pause) } else { ("播放", Icon::Play) };
-    let play_r = l.hero_btn(0, scroll, s.playing);
-    widgets::button(g, hdc, play_r, widgets::ButtonKind::Light, play_txt, Some(play_icon),
-                    s.hover_btn == crate::ui::ids::HERO_PLAY,
-                    s.pressed_btn == crate::ui::ids::HERO_PLAY);
-    let album_r = l.hero_btn(1, scroll, s.playing);
-    widgets::button(g, hdc, album_r, widgets::ButtonKind::Ghost, "查看专辑", Some(Icon::Disc),
-                    s.hover_btn == crate::ui::ids::HERO_ALBUM,
-                    s.pressed_btn == crate::ui::ids::HERO_ALBUM);
-
-    // 封面（右侧，设计稿 `transform:rotate(4deg)`）：先铺一层柔和阴影再画旋转封面
-    let (cx, cy, cs) = (hg.cover_x, hg.cover_y, hg.cover);
-    elevate(g, cx + 2.0, cy + 6.0, cs, cs, 12.0, Level::Raised);
-    let cover_img = current_cover(s).map(|c| (c.img, c.px));
-    crate::render::gfx::draw_cover_rotated(
-        g, cover_img.map(|(i, _)| i), cover_img.map(|(_, p)| p).unwrap_or(0),
-        cx, cy, cs, 10.0, 4.0,
-        crate::theme::cover_grad(s.current.unwrap_or(0)),
-        crate::theme::argb(30, 0, 0, 0),
-    );
-
-    // ---- 全部歌曲 ---------------------------------------------------------
-    let section_cy = l.home_section_cy() - scroll;
-    widgets::section_head(hdc, x, section_cy, "全部歌曲",
-                          &format!("{} 首", s.alive_count()), w);
-    let table_top = l.home_table_top() - scroll;
-    draw_table_header_g(g, hdc, table_top, l.cols().0, l.cols().1, l.cols().2, l.cols().3);
-    draw_song_rows(g, hdc, s, l, l.home_list_top() - scroll, &s.order, list_row_h(), false,
-                   top, view_h);
-    // 底部留白之后不再绘制内容
-    if s.order.is_empty() {
-        text(hdc, "当前文件夹下没有歌曲", x as i32, (l.home_list_top() - scroll + 24.0) as i32,
-             c_mute(), F_MD, W_REG);
-    }
-
-    clip_end(g, hdc, clip);
-    scroll::bar(g, l, top, view_h, scroll, max,
-                (l.home_list_top() - l.view_top()) + s.order.len() as f32 * list_row_h() + 40.0,
-                s.scroll_fade, s.scroll_hover);
+    widgets::title_with_meta(hdc, x, l.home_hello_y(), "全部歌曲",
+                             &format!("{} 首", s.alive_count()), l.content_w());
+    draw_song_table(g, hdc, s, l, l.home_table_top(), l.home_list_h(), list_row_h(),
+                    &s.order, false, None, "当前文件夹下没有歌曲");
 }
 
 /// 歌手网格 / 列表
@@ -305,13 +212,19 @@ unsafe fn draw_grid_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout, artist
     let min_w = if artists { 130.0 } else { 150.0 };
     let cols = l.grid_cols(min_w);
     let scroll = s.scroll_list;
+    if count == 0 {
+        // 与首页 / 队列 / 搜索同一套卡片化空态，不再是一行灰字
+        let (title, hint) = if artists {
+            ("还没有歌手", "扫描媒体库后会自动按歌手分组。")
+        } else {
+            ("还没有专辑", "扫描媒体库后会自动整理专辑。")
+        };
+        crate::ui::content::draw_empty_state(g, hdc, s, l, title, hint, false);
+        return;
+    }
     let clip = scroll::main_clip(g, hdc, l, area_top, view_h);
 
-    if count == 0 {
-        let hint = if artists { "还没有歌手信息，扫描媒体库后会自动分组。" }
-                   else { "还没有专辑，扫描媒体库后会自动聚合。" };
-        text(hdc, hint, x as i32, (area_top + 30.0) as i32, c_mute(), F_MD, W_REG);
-    } else if grid {
+    if grid {
         let wcell = l.grid_cell_w(cols);
         let cell_h = l.grid_cell_h(cols, artists);
         let first_row = (scroll / (cell_h + 20.0)).floor().max(0.0) as usize;
@@ -331,15 +244,15 @@ unsafe fn draw_grid_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout, artist
                 let ava = wcell - 20.0;
                 let (avx, avy) = (cx + 10.0, y + 14.0);
                 if let Some(c) = s.artist_cover_key(target).and_then(|k| s.cache.covers.get(&k)) {
-                    let ring = crate::theme::g_row_surface(s.hover_card == Some(target), false, false);
+                    let ring = crate::theme::g_row_surface_mix(
+                        s.hover_card == Some(target), false, false, widgets::hover_mix());
                     c.paint_on(g, avx, avy, ava, ava * 0.5, ring);
                 } else {
-                    let (g1, g2) = crate::theme::cover_grad(i);
-                    fill_round_grad(g, avx, avy, ava, ava, ava * 0.5, g1, g2);
+                    fill_round(g, avx, avy, ava, ava, ava * 0.5, crate::theme::g_cover_empty());
                     let letter = name.chars().next().map(|c| c.to_string()).unwrap_or_default();
-                    let tw = text_w(hdc, &letter, 34, 700) as f32;
+                    let tw = text_w(hdc, &letter, F_AVATAR_GRID, W_BOLD) as f32;
                     text_center_y(hdc, &letter, avx + (ava - tw) * 0.5, avy + ava * 0.5,
-                                  c_on_grad(), 34, 700);
+                                  c_text2(), F_AVATAR_GRID, W_BOLD);
                 }
                 // 名字 13/600（居中，设计稿 `text-align:center`）
                 label_center(hdc, &name, cx + wcell * 0.5, avy + ava + 12.0 + 9.0,
@@ -358,11 +271,11 @@ unsafe fn draw_grid_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout, artist
                 let art = wcell - 16.0;
                 let (ax, ay) = (cx + 8.0, y + 8.0);
                 if let Some(c) = s.album_key_of_idx(key).and_then(|k| s.cache.covers.get(&k)) {
-                    let ring = crate::theme::g_row_surface(s.hover_card == Some(target), false, false);
+                    let ring = crate::theme::g_row_surface_mix(
+                        s.hover_card == Some(target), false, false, widgets::hover_mix());
                     c.paint_on(g, ax, ay, art, 10.0, ring);
                 } else {
-                    let (g1, g2) = crate::theme::cover_grad(i);
-                    fill_round_grad(g, ax, ay, art, art, 10.0, g1, g2);
+                    fill_round(g, ax, ay, art, art, 10.0, crate::theme::g_cover_empty());
                 }
                 if let Some(a) = s.albums.get(key) {
                     // 名字 12/600 `margin-top:10px`，歌手 11/400 `margin-top:3px`
@@ -404,26 +317,27 @@ unsafe fn draw_grid_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout, artist
             let meta_w = (x + w - meta_x - 44.0).max(80.0);
             if artists {
                 if let Some(c) = s.artist_cover_key(target).and_then(|k| s.cache.covers.get(&k)) {
-                    let ring = crate::theme::g_row_surface(hot, false, false);
+                    let ring = crate::theme::g_row_surface_mix(hot, false, false, widgets::hover_mix());
                     c.paint_on(g, tx, cy - th_thumb * 0.5, th_thumb, th_thumb * 0.5, ring);
                 } else {
-                    let (g1, g2) = crate::theme::cover_grad(i);
-                    fill_round_grad(g, tx, cy - th_thumb * 0.5, th_thumb, th_thumb, 22.0, g1, g2);
+                    fill_round(g, tx, cy - th_thumb * 0.5, th_thumb, th_thumb, th_thumb * 0.5,
+                               crate::theme::g_cover_empty());
                     let letter = name.chars().next().map(|c| c.to_string()).unwrap_or_default();
-                    let tw = text_w(hdc, &letter, 18, 700) as f32;
-                    text_center_y(hdc, &letter, tx + th_thumb * 0.5 - tw * 0.5, cy, c_on_grad(), 18, 700);
+                    let tw = text_w(hdc, &letter, F_AVATAR_LIST, W_BOLD) as f32;
+                    text_center_y(hdc, &letter, tx + th_thumb * 0.5 - tw * 0.5, cy,
+                                  c_text2(), F_AVATAR_LIST, W_BOLD);
                 }
                 if hot { thumb_hover_overlay(g, hdc, tx, cy, th_thumb, th_thumb * 0.5); }
             } else {
                 let key = target;
                 if let Some(c) = s.album_key_of_idx(key).and_then(|k| s.cache.covers.get(&k)) {
-                    let ring = crate::theme::g_row_surface(hot, false, false);
-                    c.paint_on(g, tx, cy - th_thumb * 0.5, th_thumb, 7.0, ring);
+                    let ring = crate::theme::g_row_surface_mix(hot, false, false, widgets::hover_mix());
+                    c.paint_on(g, tx, cy - th_thumb * 0.5, th_thumb, R_THUMB, ring);
                 } else {
-                    let (g1, g2) = crate::theme::cover_grad(i);
-                    fill_round_grad(g, tx, cy - th_thumb * 0.5, th_thumb, th_thumb, 7.0, g1, g2);
+                    fill_round(g, tx, cy - th_thumb * 0.5, th_thumb, th_thumb, R_THUMB,
+                               crate::theme::g_cover_empty());
                 }
-                if hot { thumb_hover_overlay(g, hdc, tx, cy, th_thumb, 7.0); }
+                if hot { thumb_hover_overlay(g, hdc, tx, cy, th_thumb, R_THUMB); }
             }
             // 名字 13/600 + 副标题 11/400 `margin-top:3px`
             label(hdc, &name, meta_x, cy - 9.0, meta_w, c_text(), F_MD, W_SEMI);
@@ -474,8 +388,10 @@ unsafe fn draw_detail_page(
 
     // Banner：设计稿用 GRADS 渐变（歌手取第 i 组、专辑取第 i+2 组）+ 底部压暗
     let gi = if round { grad } else { grad.wrapping_add(2) };
-    let (b1, b2) = crate::theme::cover_grad(gi);
-    fill_round_grad(g, x, hy, w, hh, R_2XL, b1, b2);
+    let (g1, g2) = crate::theme::COVER_GRADS[gi % crate::theme::COVER_GRADS.len()];
+    let g0 = crate::theme::blend(g1, (0, 0, 0), 0.16);
+    crate::render::gfx::fill_round_grad3(g, x, hy, w, hh, R_2XL, 110.0,
+        crate::theme::ga(255, g0), crate::theme::ga(255, g1), crate::theme::ga(255, g2));
     fill_round_grad_v(g, x, hy, w, hh, R_2XL, ga(22, (255, 255, 255)), ga(0, (255, 255, 255)));
     // 底部压暗：设计稿 `linear-gradient(0deg,rgba(0,0,0,.55),rgba(0,0,0,.05))`。
     // 整块铺在 Banner 上做竖向渐变，不能只盖下半段——那会留一条硬横线。
@@ -488,15 +404,13 @@ unsafe fn draw_detail_page(
         let ring = crate::theme::argb(36, 0, 0, 0);
         c.paint_on(g, cvx, cvy, cs, if round { cs * 0.5 } else { R_LG }, ring);
     } else if round {
-        let (g1, g2) = crate::theme::cover_grad(gi);
-        fill_round_grad(g, cvx, cvy, cs, cs, cs * 0.5, g1, g2);
+        fill_round(g, cvx, cvy, cs, cs, cs * 0.5, crate::theme::g_cover_empty());
         let letter = title.chars().next().map(|c| c.to_string()).unwrap_or_default();
-        let tw = text_w(hdc, &letter, 48, 700) as f32;
+        let tw = text_w(hdc, &letter, F_AVATAR_DETAIL, W_BOLD) as f32;
         text_center_y(hdc, &letter, cvx + cs * 0.5 - tw * 0.5, cvy + cs * 0.5,
-                      c_on_grad(), 48, 700);
+                      c_text2(), F_AVATAR_DETAIL, W_BOLD);
     } else {
-        let (g1, g2) = crate::theme::cover_grad(gi);
-        fill_round_grad(g, cvx, cvy, cs, cs, R_LG, g1, g2);
+        fill_round(g, cvx, cvy, cs, cs, R_LG, crate::theme::g_cover_empty());
     }
 
     let tx = l.detail_info_x();
@@ -505,20 +419,22 @@ unsafe fn draw_detail_page(
     let tw = (hero.right as f32 - tx - 26.0).max(120.0);
     // 设计稿 `.detail-info h1{font-size:clamp(22px,3.4vw,34px)}`
     let title_size = (l.w * 0.034).clamp(22.0, F_DETAIL as f32).round() as i32;
-    label(hdc, kind, tx, kind_cy, 200.0, c_on_grad_soft(0.85), F_10, W_BOLD);
+    let mid = crate::theme::grad_mid(g1, g2);
+    label(hdc, kind, tx, kind_cy, 200.0, c_on_grad_soft_of(mid, 0.88), F_10, W_BOLD);
     label_top(hdc, title, tx, title_top, tw, c_on_grad(), title_size, W_BOLD);
-    label(hdc, stat, tx, stat_cy, tw, c_on_grad_soft(0.85), F_SM, W_REG);
-    widgets::button(g, hdc, l.detail_btn(0), widgets::ButtonKind::Light, "播放全部",
+    label(hdc, stat, tx, stat_cy, tw, c_on_grad_soft_of(mid, 0.88), F_SM, W_REG);
+    let has_tracks = !s.order.is_empty();
+    widgets::button_ex(g, hdc, l.detail_btn(0), widgets::ButtonKind::Light, "播放全部",
                     Some(Icon::Play), s.hover_btn == crate::ui::ids::PLAY_ALL,
-                    s.pressed_btn == crate::ui::ids::PLAY_ALL);
+                    s.pressed_btn == crate::ui::ids::PLAY_ALL, has_tracks);
     // 第二个动作：随机播放全部（把整组曲目洗牌进队列并切到随机模式）
-    widgets::button(g, hdc, l.detail_btn(1), widgets::ButtonKind::Ghost, "随机播放全部",
+    widgets::button_ex(g, hdc, l.detail_btn(1), widgets::ButtonKind::Ghost, "随机播放全部",
                     Some(Icon::Shuffle), s.hover_btn == crate::ui::ids::DETAIL_SHUFFLE,
-                    s.pressed_btn == crate::ui::ids::DETAIL_SHUFFLE);
+                    s.pressed_btn == crate::ui::ids::DETAIL_SHUFFLE, has_tracks);
     // 第三个动作：整组加入歌单（与右键「加入歌单」同一套歌单选择弹层）
-    widgets::button(g, hdc, l.detail_btn(2), widgets::ButtonKind::Ghost, "整组加入歌单",
+    widgets::button_ex(g, hdc, l.detail_btn(2), widgets::ButtonKind::Ghost, "整组加入歌单",
                     Some(Icon::Plus), s.hover_btn == crate::ui::ids::DETAIL_ADD_PL,
-                    s.pressed_btn == crate::ui::ids::DETAIL_ADD_PL);
+                    s.pressed_btn == crate::ui::ids::DETAIL_ADD_PL, has_tracks);
 
     // 曲目表（歌手详情「热门歌曲」/ 专辑详情「专辑曲目」）
     widgets::subhead(g, hdc, x, l.detail_section_cy(),
@@ -531,7 +447,7 @@ unsafe fn draw_detail_page(
     let content = s.order.len() as f32 * list_row_h();
     let max_scroll = (content - view_h).max(0.0);
     let sc = s.scroll_list.clamp(0.0, max_scroll).round();
-    draw_song_rows(g, hdc, s, l, list_top - sc, &s.order, list_row_h(), false,
+    draw_song_rows(g, hdc, s, l, list_top - sc, &s.order, list_row_h(), false, None,
                    list_top, view_h);
     scroll::bar(g, l, list_top, view_h, sc, max_scroll, content,
                 s.scroll_fade, s.scroll_hover);

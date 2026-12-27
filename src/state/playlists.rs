@@ -123,7 +123,6 @@ impl State {
         if self.pl_filter == q { return; }
         self.pl_filter = q;
         self.scroll_list = 0.0;
-        self.scroll_list_t = 0.0;
         self.rebuild_view_order();
     }
 
@@ -170,6 +169,14 @@ impl State {
         self.cfg.play_mode = "shuffle".to_string();
         self.cfg.save();
         self.queue.first().copied()
+    }
+
+    /// 某曲目是否已在指定歌单中（按路径判定，供「添加歌曲」页显示已加入状态）。
+    pub(crate) fn playlist_contains(&self, pi: usize, ti: usize) -> bool {
+        let Some(t) = self.tracks.get(ti) else { return false };
+        self.cfg.playlists.get(pi)
+            .map(|pl| pl.tracks.iter().any(|p| p == &t.path))
+            .unwrap_or(false)
     }
 
     /// 「添加歌曲」页点行尾图标：不在就加入、已在就移出

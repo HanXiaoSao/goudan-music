@@ -33,6 +33,7 @@ pub(crate) mod ui;
 use native_windows_gui as nwg;
 use std::cell::RefCell;
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::ptr;
 use std::rc::Rc;
@@ -62,7 +63,7 @@ use winapi::um::winuser::{GetCursorPos, GetSystemMetrics, PostMessageW, IsIconic
 // ---------------------------------------------------------------------------
 use crate::app::{begin_scan, load_cached_tracks, now_ms, play_at, scan_now, step_track, want_set, window_box};
 use crate::audio::start_audio;
-use crate::render::cover::{CoverDone, CoverJob, cover_worker};
+use crate::render::cover::{CoverDone, CoverJob, WantedKeys, cover_worker};
 use crate::render::gfx::{GdiplusShutdown, GdiplusStartup, GpStartupInput};
 use crate::layout::Layout;
 use crate::lyrics::lyric_index;
@@ -246,7 +247,9 @@ fn main() {
     // grid would stutter while scrolling if that ran on the UI thread
     let (job_tx, job_rx) = channel::<CoverJob>();
     let (done_tx, done_rx) = channel::<CoverDone>();
-    thread::spawn(move || cover_worker(job_rx, done_tx));
+    let wanted: WantedKeys = Arc::new(Mutex::new(HashSet::new()));
+    let wanted_t = wanted.clone();
+    thread::spawn(move || cover_worker(job_rx, done_tx, wanted_t));
 
     let state = Rc::new(RefCell::new(State {
         tracks: Vec::new(), alive: Vec::new(), albums: Vec::new(), folders: Vec::new(), current: None,
@@ -258,13 +261,12 @@ fn main() {
         hover_folder: None, hover_nav_folder: None,
         album_order: Vec::new(),
         scroll_list: 0.0,
-        scroll_list_t: 0.0,
-        scroll_fade: 0.0, scroll_hold: 0, scroll_hover: false, hover_prog: false,
+        scroll_fade: 0.0, scroll_hold: 0, scroll_hover: false, scroll_drag: None, hover_prog: false,
         tip_x: 0.0, tip_y: 0.0,
         hover_row: None, hover_nav: 0, hover_btn: 0,
         hover_search_artist: None, hover_search_album: None,
         hover_pl: None, hover_side_pl: None, renaming: None,
-        ctx: None, ctx_kind: Default::default(), hover_ctx: None, pressed_ctx: None,
+        ctx: None, ctx_kind: Default::default(), hover_ctx: None,
         queue: Vec::new(), shuffle: Vec::new(), shuffle_pos: 0,
         play_mode: PlayMode::from_str(effective_mode),
         folder_filter: None,
@@ -274,24 +276,21 @@ fn main() {
         close_ask: false, close_remember: false, resume_ms: 0,
         sel: std::collections::BTreeSet::new(), sel_anchor: None,
         drag_slider: None, vol_before_mute: cfg.volume, pressed_btn: 0, pressed_row: None,
-        pressed_nav: 0, pressed_folder: None,
         prog_prev: None, prog_hold_until: 0, list_view_h: 0.0, list_top_offset: 0.0,
         cfg,
         // 缓存组：可重建、不落盘（`Caches::default` 全零，`cover_gen/seq` 这里给 1）
         cache: crate::state::Caches { cover_gen: 1, seq: 1, ..Default::default() },
         lrc: Vec::new(), lrc_idx: -1, pl_filter: String::new(),
         pl_delete_ask: None, hotkey_record: None, lyric_menu: false, grid_filter: 0,
-        toast: None, toast_at: 0,
+        toast: None, toast_at: 0, toast_ms: 0,
         lrc_prev: -1, lrc_seen: -1, lrc_anim_at: 0, hover_at: 0, hover_scope: 0,
         immersive: false, lrc_y: 0.0, anim: false,
-        queue_open: false, queue_scroll: 0.0, queue_scroll_t: 0.0,
+        queue_open: false, queue_scroll: 0.0,
         queue_hover: None, queue_pressed: None, queue_selected: None,
         queue_drag: None, queue_drop: 0,
         scan: None, pending_scan: None, restore_queue_pending: true, notice: None, settings_page: 0,
         anim_page_at: 0, anim_pop_at: 0,
         press_scale: 1.0, press_from: 1.0, press_at: 0, press_target: 1.0,
-        scroll_list_from: 0.0, scroll_list_at: 0, scroll_list_last: 0.0,
-        queue_scroll_from: 0.0, queue_scroll_at: 0, queue_scroll_last: 0.0,
     }));
     // Usage: goudan-music.exe <folder-or-flac> [start_index]
     let mut paths: Vec<String> = Vec::new();
@@ -376,7 +375,14 @@ fn main() {
                 let (cw, chh) = logical_size(win as HWND);
                 let l = Layout::new(cw as f32, chh as f32);
                 if frame == Frame::Animating {
-                    let scope = scope_t.load(Ordering::Relaxed);
+                    let mut scope = scope_t.load(Ordering::Relaxed);
+                    // 滚动淡入淡出等局部动画期间若封面解完，仍要失效主区把封面画出来，
+                    // 不能等动画结束才一次性补图。
+                    if waiting && crate::COVER_READY.swap(false, Ordering::Relaxed) {
+                        // 封面可能出现在首页 Hero / 列表 / 底栏 / 队列小窗 / 沉浸页任意一处，
+                        // 局部失效会把其余位置留在旧的渐变占位上。
+                        scope |= crate::ticker::DIRTY_IMM;
+                    }
                     if scope == 0 || scope == 0xFF || scope & crate::ticker::DIRTY_IMM != 0 {
                         unsafe { crate::render::invalidate_logical(cv as HWND, ptr::null(), 0); }
                     } else {
@@ -409,7 +415,8 @@ fn main() {
                     }
                 } else {
                     if waiting && crate::COVER_READY.swap(false, Ordering::Relaxed) {
-                        unsafe { crate::render::invalidate_logical(cv as HWND, &l.main_panel(), 0); }
+                        // 新封面落地：整帧失效，保证主区 / 底栏 / 队列小窗 / 沉浸页同步更新
+                        unsafe { crate::render::invalidate_logical(cv as HWND, ptr::null(), 0); }
                     }
                     // 扫描中只脏标题条（进度文字 + 进度线），不碰列表
                     if scanning {
@@ -507,6 +514,7 @@ fn main() {
     let cb_jobs = job_tx.clone();
     let cb_done = done_rx;
     let cb_pending = pending.clone();
+    let cb_wanted = wanted.clone();
 
     let _events = nwg::full_bind_event_handler(&window.handle, move |evt, data, handle| {
         // 任何输入 / 托盘 / 尺寸事件都先唤醒节拍器重新判定。
@@ -616,10 +624,7 @@ fn main() {
                     }
                     // 列表视口高度交给 State，`ensure_visible` 用它把当前行滚进视野
                     let (vh, off) = match s.view {
-                        View::Library => {
-                            let off = l.home_list_top() - l.view_top();
-                            (l.main_h - off, off)
-                        }
+                        View::Library => (l.home_list_h(), 0.0),
                         View::Artist(_) | View::Album(_) => (l.detail_list_h(),
                             l.detail_list_top() - l.view_top()),
                         _ => (l.list_view_h(s.view), 0.0),
@@ -665,8 +670,6 @@ fn main() {
                         s.hover_prog = false;
                         s.pressed_btn = 0;
                         s.pressed_row = None;
-                        s.pressed_nav = 0;
-                        s.pressed_folder = None;
                         s.queue_pressed = None;
                         s.queue_hover = None;
                     }
@@ -751,6 +754,12 @@ fn main() {
                         want_set(&s, &l, &mut want);
                         s.cache.want = want;
                         s.cache.want_sig = sig;
+                    }
+                    {
+                        // 共享给封面线程：出队时跳过已经不在当前 want 里的过时任务
+                        let mut w = cb_wanted.lock().unwrap_or_else(|e| e.into_inner());
+                        w.clear();
+                        w.extend(s.cache.want.iter().copied());
                     }
                     s.sync_covers(&cb_done, &cb_jobs);
                     cb_pending.store(s.cache.pending.len(), Ordering::Relaxed);

@@ -6,7 +6,9 @@
 //! 拉伸，四个角保持原尺寸，所以任何长宽比（细长底栏 / 方形封面 / 圆形按钮）
 //! 的阴影厚度和圆角都一致。
 //!
-//! 内存：每张 72×72×4 ≈ 20KB，按 (主题, 级别, 圆角) 懒生成，实测组合不超过 12 张。
+//! 内存：每张 72×72×4 ≈ 20KB，按 (主题, 级别, 圆角[, 强调投影颜色/强度]) 懒生成。
+//! 黑色阴影组合不超过约 12 张；强调色投影只用于 Logo 与播放键（5 色 × 2 主题 = 10 张），
+//! 缓存硬上限 64 张（理论最大约 1.3MB），命中上限后不再生成而不是逐出正在被 GDI+ 引用的位图。
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,6 +23,8 @@ const TEX: usize = 72;
 const PAD: f32 = 20.0;
 const INNER: f32 = 32.0; // TEX - 2 * PAD
 const UNIT_PIXEL: i32 = 2;
+/// 缓存硬上限：正常情况下最多约 22 张（黑阴影 + 5 色强调投影），留足余量。
+const CACHE_MAX: usize = 64;
 
 /// 阴影级别。Card 用于卡片 / 按钮 / 菜单，Raised 用于底栏 / 沉浸页大封面。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -29,10 +33,17 @@ pub(crate) enum Level {
     Raised,
 }
 
+/// 缓存键：(dark, level, radius, r, g, b, a_max)
+type CacheKey = (u8, u8, u8, u8, u8, u8, u8);
+
 thread_local! {
-    /// key = (dark, level, radius)，value = GDI+ Bitmap*
-    static CACHE: RefCell<HashMap<(u8, u8, u8), *mut c_void>> = RefCell::new(HashMap::new());
+    /// key = (dark, level, radius, r, g, b, a_max)，value = GDI+ Bitmap*
+    static CACHE: RefCell<HashMap<CacheKey, *mut c_void>> =
+        RefCell::new(HashMap::new());
 }
+
+/// 强调色投影：`((r,g,b), 峰值 alpha)`；`None` 走主题黑色阴影。
+type Tint = Option<((u8, u8, u8), u8)>;
 
 /// 圆角矩形的 signed distance：内部为负，边界为 0，向外为正。
 #[inline]
@@ -44,24 +55,28 @@ fn rounded_sdf(px: f32, py: f32, half: f32, r: f32) -> f32 {
 }
 
 /// 生成一张阴影贴图。缓冲区交给 GDI+ 直接持有（进程级缓存，不释放）。
-unsafe fn make_texture(radius: f32, level: Level) -> *mut c_void {
+unsafe fn make_texture(radius: f32, level: Level, tint: Tint) -> *mut c_void {
     let dark = is_dark();
     let theme = th();
-    // 主题里已有的 shadow_a / shadow_rgb 是唯一的阴影颜色来源；
-    // 旧的 shadow_col() 在这里被复用为 alpha 源，避免两套配置漂移。
-    let theme_a = (shadow_col() >> 24) as u8;
-    let (tr, tg, tb) = theme.shadow_rgb;
-    // 浅色底上纯黑会发青脏，往暖灰拉一半；深色底保持纯黑
-    let (cr, cg, cb) = if dark {
-        (tr, tg, tb)
+    let (cr, cg, cb, a_max) = if let Some((c, a)) = tint {
+        (c.0, c.1, c.2, a)
     } else {
-        (
-            ((tr as u16 + 56) / 2) as u8,
-            ((tg as u16 + 50) / 2) as u8,
-            ((tb as u16 + 46) / 2) as u8,
-        )
+        // 主题里已有的 shadow_a / shadow_rgb 是唯一的黑色阴影颜色来源
+        let theme_a = (shadow_col() >> 24) as u8;
+        let (tr, tg, tb) = theme.shadow_rgb;
+        // 浅色底上纯黑会发青脏，往暖灰拉一半；深色底保持纯黑
+        let (cr, cg, cb) = if dark {
+            (tr, tg, tb)
+        } else {
+            (
+                ((tr as u16 + 56) / 2) as u8,
+                ((tg as u16 + 50) / 2) as u8,
+                ((tb as u16 + 46) / 2) as u8,
+            )
+        };
+        let a_max = (theme_a as u16 * if level == Level::Raised { 3 } else { 2 }).min(255) as u8;
+        (cr, cg, cb, a_max)
     };
-    let a_max = (theme_a as u16 * if level == Level::Raised { 3 } else { 2 }).min(255) as u8;
     let r = radius.clamp(0.0, INNER * 0.5);
     let half = INNER * 0.5;
 
@@ -97,24 +112,29 @@ unsafe fn make_texture(radius: f32, level: Level) -> *mut c_void {
     bmp
 }
 
-unsafe fn texture(radius: f32, level: Level) -> *mut c_void {
+unsafe fn texture(radius: f32, level: Level, tint: Tint) -> *mut c_void {
+    let (tr, tg, tb, ta) = tint.map(|(c, a)| (c.0, c.1, c.2, a)).unwrap_or((0, 0, 0, 0));
     let key = (
         if is_dark() { 1 } else { 0 },
         if level == Level::Raised { 1 } else { 0 },
         radius.round().clamp(0.0, 255.0) as u8,
+        tr, tg, tb, ta,
     );
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         if let Some(&b) = c.get(&key) {
             return b;
         }
-        let b = make_texture(radius, level);
+        if c.len() >= CACHE_MAX {
+            return ptr::null_mut();
+        }
+        let b = make_texture(radius, level, tint);
         c.insert(key, b);
         b
     })
 }
 
-/// 在 `rect` 周围画阴影。四个角按原尺寸贴图，四条边拉伸；
+/// 在 `rect` 周围画主题色（黑 / 暖灰）阴影。四个角按原尺寸贴图，四条边拉伸；
 /// 中心块完全被内容覆盖，直接跳过（少一次 blit）。
 pub(crate) unsafe fn elevate(
     g: *mut c_void,
@@ -125,10 +145,39 @@ pub(crate) unsafe fn elevate(
     radius: f32,
     level: Level,
 ) {
+    elevate_impl(g, x, y, w, h, radius, level, None);
+}
+
+/// 强调色投影：只给小面积的 Logo 与播放键用（设计稿 `rgba(124,92,255,.3/.35)`）。
+/// 颜色跟随当前强调色（`theme::shadow_accent`），不写死紫色。
+pub(crate) unsafe fn elevate_accent(
+    g: *mut c_void,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    max_a: u8,
+) {
+    elevate_impl(g, x, y, w, h, radius, Level::Card,
+                 Some((th().shadow_accent, max_a)));
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn elevate_impl(
+    g: *mut c_void,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    level: Level,
+    tint: Tint,
+) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
-    let bmp = texture(radius, level);
+    let bmp = texture(radius, level, tint);
     if bmp.is_null() {
         return;
     }

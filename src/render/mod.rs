@@ -114,6 +114,27 @@ impl BackBuffer {
 // ---------------------------------------------------------------------------
 // Frame composition
 // ---------------------------------------------------------------------------
+/// 右键菜单 / 歌单选择弹层的进入动效：6px 位移同时作用于 GDI+ 世界变换与 GDI 文字偏移，
+/// 避免文字与底框错位。弹层打开时 ticker 以整窗重绘驱动这几帧。
+unsafe fn draw_ctx_pop(g: *mut c_void, hdc: HDC, s: &State, l: &Layout, now: u64) {
+    if s.ctx.is_none() {
+        return;
+    }
+    let p = crate::anim::progress(s.anim_pop_at, now, crate::anim::D_POP);
+    let dy = (1.0 - p) * 6.0;
+    if dy <= 0.01 {
+        crate::ui::ctx::draw(g, hdc, s, l);
+        return;
+    }
+    let mut st: u32 = 0;
+    let saved = GdipSaveGraphics(g, &mut st) == 0;
+    GdipTranslateWorldTransform(g, 0.0, dy, 0);
+    crate::render::gfx::set_offset(0.0, dy);
+    crate::ui::ctx::draw(g, hdc, s, l);
+    crate::render::gfx::set_offset(0.0, 0.0);
+    if saved { GdipRestoreGraphics(g, st); }
+}
+
 pub(crate) unsafe fn paint_all(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut State, a: &Audio,
                     l: &Layout, imm: &mut ImmBg) {
     let sc = crate::platform::ui_scale();
@@ -135,14 +156,26 @@ pub(crate) unsafe fn paint_all(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut State,
     }
     let now = crate::anim::now_ms();
     let page_p = crate::anim::progress(s.anim_page_at, now, crate::anim::D_PAGE);
-    let page_dy = (1.0 - page_p) * 10.0;
-    if s.view == crate::state::View::Settings {
-        // 设置页是整窗覆盖，不走主区框架
-        draw_main(g, hdc, s, l);
+    let is_settings = s.view == crate::state::View::Settings;
+    if is_settings {
+        // 设置页是整窗覆盖：内容区轻微上移 + 整窗淡入（分页切换复用同一过渡）
+        let dy = (1.0 - page_p) * 8.0;
+        if dy > 0.01 {
+            let mut st: u32 = 0;
+            let saved = GdipSaveGraphics(g, &mut st) == 0;
+            GdipTranslateWorldTransform(g, 0.0, dy, 0);
+            crate::render::gfx::set_offset(0.0, dy);
+            draw_main(g, hdc, s, l);
+            crate::render::gfx::set_offset(0.0, 0.0);
+            if saved { GdipRestoreGraphics(g, st); }
+        } else {
+            draw_main(g, hdc, s, l);
+        }
     } else {
+        let page_dy = (1.0 - page_p) * 10.0;
         draw_titlebar(g, hdc, s, l);
         draw_sidebar(g, hdc, s, l);
-        // 页面切换：内容区轻微上滑 + 淡入
+        // 页面切换 / 进出搜索态：内容区轻微上滑 + 淡入
         if page_dy > 0.01 {
             let mut st: u32 = 0;
             let saved = GdipSaveGraphics(g, &mut st) == 0;
@@ -155,9 +188,11 @@ pub(crate) unsafe fn paint_all(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut State,
             draw_main(g, hdc, s, l);
         }
     }
-    // 页面过渡：新页面从底色里淡入（§2.3.3）。只盖内容区 ——
-    // 标题条与底栏不参与，避免整窗闪一下；设置页是整窗覆盖，也不加。
-    if s.view != crate::state::View::Settings {
+    // 页面过渡：新页面从底色里淡入（§2.3.3）。普通页只盖内容区，标题条与底栏不参与；
+    // 设置页是整窗覆盖，整窗淡入。进入搜索态 / 切换设置分页也复用这段过渡。
+    if is_settings {
+        crate::render::gfx::fade_overlay(g, 0.0, 0.0, l.w, l.h, page_p);
+    } else {
         crate::render::gfx::fade_overlay(g, l.main_x, l.main_y, l.main_w, l.main_h, page_p);
     }
     // 底栏直接绘制：省下 ~0.7MB 的缓存位图。底栏本来就是低频重绘，
@@ -183,15 +218,15 @@ pub(crate) unsafe fn paint_all(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut State,
     } else {
         crate::ui::queue::draw(g, hdc, s, l);
     }
-    // 队列弹窗淡入（§2.3.3）：画完之后再盖底色蒙版
-    {
+    // 队列弹窗淡入（§2.3.3）：画完之后再盖底色蒙版；只在弹窗开着时盖
+    if s.queue_open {
         let r = l.queue_rect();
         crate::render::gfx::fade_overlay(g, r.left as f32, r.top as f32,
                                          (r.right - r.left) as f32,
                                          (r.bottom - r.top) as f32, pop_p);
     }
     // 右键菜单是最顶层：压过播放队列弹窗
-    crate::ui::ctx::draw(g, hdc, s, l);
+    draw_ctx_pop(g, hdc, s, l, now);
     // 关闭确认框是模态覆盖层，压在所有东西之上
     crate::ui::confirm::draw(g, hdc, s, l);
     // 悬浮提示是最顶层：图标键说明 / 进度拖拽时间都由它统一出
@@ -309,7 +344,7 @@ pub(crate) unsafe fn paint_panels(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut Sta
     // 弹层各自按**自己的开关**补画：右键菜单开着时任何一次局部重绘都要补画，
     // 否则它会被擦掉、下一帧再画回来（肉眼就是闪）。
     if s.ctx.is_some() {
-        crate::ui::ctx::draw(g, hdc, s, l);
+        draw_ctx_pop(g, hdc, s, l, crate::anim::now_ms());
     }
     // 悬浮提示跨面板（图标键在底栏、卡片在其上方），放在所有面板之后画
     crate::ui::tip::draw(g, hdc, s, l);

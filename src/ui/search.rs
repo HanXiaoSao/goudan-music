@@ -6,12 +6,12 @@ use winapi::shared::windef::HDC;
 use crate::layout::{list_row_h, Layout};
 use crate::render::elevate::{elevate, Level};
 use crate::render::gfx::{
-    clip_end, draw_icon, fill_round, fill_round_grad, label, label_mark, label_right,
+    clip_end, draw_icon, fill_round, label, label_mark, label_right,
     text_center_y, text_w,
 };
 use crate::state::State;
 use crate::theme::scale::*;
-use crate::theme::{c_accent, c_mute, c_text, c_text2, g_accent, g_card_top, g_mute, g_text};
+use crate::theme::{c_accent_text, c_mute, c_text, c_text2, g_accent_text, g_card_mid, g_mute, g_text};
 use crate::ui::content::{draw_header_controls, draw_table_header_g};
 use crate::ui::icons::Icon;
 use crate::ui::list::{track_row, RowIcon, TrackRow};
@@ -21,7 +21,7 @@ use crate::ui::Hit;
 
 /// 搜索页正文顶部（标题区下方），结果分组从这里开始裁剪/滚动。
 fn body_top(l: &Layout) -> f32 {
-    l.view_top() + crate::layout::PAD_TOP + 72.0
+    l.search_body_top()
 }
 
 pub(crate) unsafe fn draw_search(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
@@ -167,7 +167,7 @@ unsafe fn draw_artist_card(
     }
     widgets::card(g, x, y, w, h, R_LG);
     if hot {
-        widgets::stroke_round(g, x, y, w, h, R_LG, g_accent());
+        widgets::stroke_round(g, x, y, w, h, R_LG, g_accent_text());
     }
     let name = s.artist_groups.get(ai).map(|g| g.0.clone()).unwrap_or_default();
     let n = s.artist_groups.get(ai).map(|g| g.1.len()).unwrap_or(0);
@@ -176,18 +176,17 @@ unsafe fn draw_artist_card(
     let ax = x + 12.0;
     let ay = y + (h - asz) * 0.5;
     if let Some(c) = s.artist_cover_key(ai).and_then(|k| s.cache.covers.get(&k)) {
-        c.paint_on(g, ax, ay, asz, asz * 0.5, g_card_top());
+        c.paint_on(g, ax, ay, asz, asz * 0.5, g_card_mid());
     } else {
-        let (g1, g2) = crate::theme::cover_grad(ai);
-        fill_round_grad(g, ax, ay, asz, asz, asz * 0.5, g1, g2);
+        fill_round(g, ax, ay, asz, asz, asz * 0.5, crate::theme::g_cover_empty());
         let letter = name.chars().next().map(|c| c.to_string()).unwrap_or_default();
         let lw = text_w(hdc, &letter, 15, W_BOLD) as f32;
         text_center_y(hdc, &letter, ax + (asz - lw) * 0.5, ay + asz * 0.5,
-                      crate::theme::c_on_grad(), 15, W_BOLD);
+                      crate::theme::c_text2(), 15, W_BOLD);
     }
     let tx = x + 58.0;
     let tw = (w - 58.0 - 28.0).max(40.0);
-    label_mark(hdc, &name, tx, y + 21.0, tw, c_text(), c_accent(), F_MD, W_SEMI, terms);
+    label_mark(hdc, &name, tx, y + 21.0, tw, c_text(), c_accent_text(), F_MD, W_SEMI, terms);
     label(hdc, &format!("{n} 首歌曲"), tx, y + 40.0, tw, c_mute(), F_XS, W_REG);
     draw_icon(g, hdc, Icon::ChevronRight, x + w - 16.0, y + h * 0.5, 14.0,
               if hot { g_text() } else { g_mute() });
@@ -203,7 +202,7 @@ unsafe fn draw_album_card(
     }
     widgets::card(g, x, y, w, h, R_LG);
     if hot {
-        widgets::stroke_round(g, x, y, w, h, R_LG, g_accent());
+        widgets::stroke_round(g, x, y, w, h, R_LG, g_accent_text());
     }
     let (name, artist, key) = s.albums.get(ai)
         .map(|a| (a.name.clone(), a.artist.clone(), Some(a.key)))
@@ -212,16 +211,15 @@ unsafe fn draw_album_card(
     let cx = x + 12.0;
     let cy = y + (h - csz) * 0.5;
     if let Some(c) = key.and_then(|k| s.cache.covers.get(&k)) {
-        c.paint_on(g, cx, cy, csz, 8.0, g_card_top());
+        c.paint_on(g, cx, cy, csz, 8.0, g_card_mid());
     } else {
-        let (g1, g2) = crate::theme::cover_grad(ai);
-        fill_round_grad(g, cx, cy, csz, csz, 8.0, g1, g2);
+        fill_round(g, cx, cy, csz, csz, 8.0, crate::theme::g_cover_empty());
     }
     let tx = x + 60.0;
     let tw = (w - 60.0 - 28.0).max(40.0);
-    label_mark(hdc, &name, tx, y + 23.0, tw, c_text(), c_accent(), F_MD, W_SEMI, terms);
+    label_mark(hdc, &name, tx, y + 23.0, tw, c_text(), c_accent_text(), F_MD, W_SEMI, terms);
     label_mark(hdc, if artist.is_empty() { "未知歌手" } else { &artist },
-               tx, y + 41.0, tw, c_text2(), c_accent(), F_XS, W_REG, terms);
+               tx, y + 41.0, tw, c_text2(), c_accent_text(), F_XS, W_REG, terms);
     draw_icon(g, hdc, Icon::ChevronRight, x + w - 16.0, y + h * 0.5, 14.0,
               if hot { g_text() } else { g_mute() });
 }

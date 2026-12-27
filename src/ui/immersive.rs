@@ -232,8 +232,7 @@ pub(crate) unsafe fn draw_immersive(g: *mut c_void, hdc: HDC, bb: HDC, s: &State
     if let Some(c) = cover {
         c.paint_on(g, cx, cy, cs, R_XL, crate::theme::argb(16, 0, 0, 0));
     } else {
-        let (g1, g2) = crate::theme::cover_grad(s.current.unwrap_or(0));
-        fill_round_grad(g, cx, cy, cs, cs, R_XL, g1, g2);
+        fill_round(g, cx, cy, cs, cs, R_XL, crate::theme::g_cover_empty());
     }
 
     // 歌名 / 歌手 · 专辑
@@ -371,6 +370,15 @@ pub(crate) unsafe fn draw_immersive(g: *mut c_void, hdc: HDC, bb: HDC, s: &State
 
 /// 歌词显示模式下拉菜单：原文 / 双语 / 翻译，当前项以强调色标记。
 unsafe fn draw_lyric_menu(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
+    // 弹入：6px 位移（GDI+ 世界变换与 GDI 文字偏移同步）
+    let p = crate::anim::progress(s.anim_pop_at, crate::anim::now_ms(), crate::anim::D_POP);
+    let dy = (1.0 - p) * 6.0;
+    let mut st: u32 = 0;
+    let saved = dy > 0.01 && crate::render::gfx::GdipSaveGraphics(g, &mut st) == 0;
+    if dy > 0.01 {
+        crate::render::gfx::GdipTranslateWorldTransform(g, 0.0, dy, 0);
+        crate::render::gfx::set_offset(0.0, dy);
+    }
     let r = l.imm_lyric_menu();
     let (x, y) = (r.left as f32, r.top as f32);
     let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
@@ -393,7 +401,7 @@ unsafe fn draw_lyric_menu(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
             fill_round(g, ix + 4.0, cy - 8.0, 3.0, 16.0, 1.5, crate::theme::g_accent());
         }
         let tc = if on {
-            crate::theme::c_accent()
+            crate::theme::c_accent_text()
         } else if hot {
             crate::theme::c_text()
         } else {
@@ -401,6 +409,14 @@ unsafe fn draw_lyric_menu(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
         };
         label(hdc, txt, ix + 14.0, cy, iw - 18.0, tc, F_SM,
               if on { W_SEMI } else { W_REG });
+    }
+    if dy > 0.01 {
+        crate::render::gfx::set_offset(0.0, 0.0);
+        if saved {
+            crate::render::gfx::GdipRestoreGraphics(g, st);
+        } else {
+            crate::render::gfx::GdipResetWorldTransform(g);
+        }
     }
 }
 

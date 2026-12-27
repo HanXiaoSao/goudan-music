@@ -48,6 +48,20 @@ pub(crate) enum CtxKind {
     AddToPlaylist,
 }
 
+/// 滚动条拖拽状态：按下时记录轨道几何，移动时按指针位置换算滚动值。
+#[derive(Clone, Copy)]
+pub(crate) struct ScrollDrag {
+    /// true = 队列小窗（写 `queue_scroll`），false = 主内容 / 设置页（写 `scroll_list`）
+    pub(crate) queue: bool,
+    pub(crate) track_x: f32,
+    pub(crate) top: f32,
+    pub(crate) view_h: f32,
+    pub(crate) thumb_h: f32,
+    pub(crate) max: f32,
+    /// 按下点相对滑块中心的偏移；点轨道翻页时为 0
+    pub(crate) grab_dy: f32,
+}
+
 impl PlayMode {
     /// 单键轮换：列表循环 → 单曲循环 → 随机 → 列表循环。
     /// 底栏只留一个模式键（Apple Music 的右下角那颗），三态靠图标区分。
@@ -201,13 +215,12 @@ pub(crate) struct State {
     /// 专辑总览的显示顺序（列表行 = 它的下标）
     pub(crate) album_order: Vec<usize>,
     pub(crate) scroll_list: f32,
-    /// 目标值；绘制读上面那个（缓动后的当前位置），滚轮只写这两个。
-    /// 分开存是为了「滚动跟手但不生硬」，同时命中测试和画面对得上。
-    pub(crate) scroll_list_t: f32,
     /// 滚动条淡入淡出：1 = 正在滚，见底后按帧衰减
     pub(crate) scroll_fade: f32,
     /// 指针停在滚动条上：滑块加深
     pub(crate) scroll_hover: bool,
+    /// 正在拖拽滚动条；None = 没在拖
+    pub(crate) scroll_drag: Option<ScrollDrag>,
     /// 指针停在进度轨上：轨道加粗并露出进度点
     pub(crate) hover_prog: bool,
     /// 悬浮提示的锚点（客户区坐标，指针尖端），由鼠标事件写入、绘制只读
@@ -229,9 +242,8 @@ pub(crate) struct State {
     pub(crate) ctx: Option<(usize, f32, f32)>,
     /// 菜单类型：歌曲右键 / 选歌单。共用同一套弹层与命中。
     pub(crate) ctx_kind: CtxKind,
-    /// 菜单里悬停 / 按下的项序号（0..=n）
+    /// 菜单里悬停的项序号（0..=n）
     pub(crate) hover_ctx: Option<usize>,
-    pub(crate) pressed_ctx: Option<usize>,
     /// 1..4 导航项（全部歌曲 / 歌手 / 专辑 / 歌单），6 = 设置，7 = 播放队列，0 = 无
     pub(crate) hover_nav: u8,
     /// 0 none, 1 play, 2 prev, 3 next, 4 play-all pill, 5 list toggle,
@@ -313,8 +325,6 @@ pub(crate) struct State {
     /// button under the pressed left button, for the "click registered" feedback
     pub(crate) pressed_btn: u8,
     pub(crate) pressed_row: Option<usize>,
-    pub(crate) pressed_nav: u8,
-    pub(crate) pressed_folder: Option<usize>,
     /// everything that has to survive a restart
     pub(crate) cfg: config::Config,
     /// 所有「可重建、不持久化」的运行时缓存 —— 见 `Caches`。
@@ -339,8 +349,10 @@ pub(crate) struct State {
     pub(crate) grid_filter: u8,
     /// 轻提示 / OSD 文本，到期由 TOAST_TIMER 清理
     pub(crate) toast: Option<String>,
-    /// 最近一条轻提示出现的时间戳（滑入动画用）
+    /// 最近一条轻提示出现的时间戳（滑入 / 淡出动画用）
     pub(crate) toast_at: u64,
+    /// 最近一条轻提示的停留时长（毫秒），到期前 D_TOAST_OUT 淡出
+    pub(crate) toast_ms: u64,
     /// 沉浸页歌词高亮过渡：上一句下标与切换时间
     pub(crate) lrc_prev: i32,
     pub(crate) lrc_seen: i32,
@@ -352,7 +364,6 @@ pub(crate) struct State {
     /// 右下角播放队列弹窗
     pub(crate) queue_open: bool,
     pub(crate) queue_scroll: f32,
-    pub(crate) queue_scroll_t: f32,
     pub(crate) queue_hover: Option<usize>,
     pub(crate) queue_pressed: Option<usize>,
     /// 弹窗里单击选中的行；双击才播放
@@ -382,13 +393,6 @@ pub(crate) struct State {
     pub(crate) press_from: f32,
     pub(crate) press_at: u64,
     pub(crate) press_target: f32,
-    /// 时间驱动的滚动 / 缩放插值（§2.3.4）：每条轴 = 起点值 + 起点时刻 + 上次目标。
-    pub(crate) scroll_list_from: f32,
-    pub(crate) scroll_list_at: u64,
-    pub(crate) scroll_list_last: f32,
-    pub(crate) queue_scroll_from: f32,
-    pub(crate) queue_scroll_at: u64,
-    pub(crate) queue_scroll_last: f32,
 }
 
 /// Parent directory of a track path, as the folder views key on it.
@@ -504,32 +508,31 @@ impl State {
             device_rate: 0, device_ch: 0, playing: false,
             rows: Vec::new(), row_y: Vec::new(), row_ord: Vec::new(), rows_h: 0.0,
             hover_folder: None, hover_nav_folder: None, album_order: Vec::new(),
-            scroll_list: 0.0, scroll_list_t: 0.0, scroll_fade: 0.0, scroll_hold: 0,
-            scroll_hover: false, hover_prog: false, tip_x: 0.0, tip_y: 0.0,
+            scroll_list: 0.0, scroll_fade: 0.0, scroll_hold: 0,
+            scroll_hover: false, scroll_drag: None, hover_prog: false, tip_x: 0.0, tip_y: 0.0,
             hover_row: None, hover_nav: 0, hover_btn: 0, hover_search_artist: None,
             hover_search_album: None, hover_pl: None, hover_side_pl: None, renaming: None,
-            ctx: None, ctx_kind: Default::default(), hover_ctx: None, pressed_ctx: None,
+            ctx: None, ctx_kind: Default::default(), hover_ctx: None,
             queue: Vec::new(), shuffle: Vec::new(), shuffle_pos: 0, play_mode: PlayMode::Loop,
             folder_filter: None, search_input: String::new(), search_query: String::new(),
             search_terms: Vec::new(), search_hits: Vec::new(), search_artist_hits: Vec::new(),
             search_album_hits: Vec::new(), selected: None, last_click: None,
             close_ask: false, close_remember: false, resume_ms: 0,
             sel: BTreeSet::new(), sel_anchor: None, drag_slider: None, vol_before_mute: 0.8,
-            pressed_btn: 0, pressed_row: None, pressed_nav: 0, pressed_folder: None,
+            pressed_btn: 0, pressed_row: None,
             prog_prev: None, prog_hold_until: 0, list_view_h: 0.0, list_top_offset: 0.0,
             cfg: config::Config::default(),
             cache: Caches { cover_gen: 1, seq: 1, ..Default::default() },
             lrc: Vec::new(), lrc_idx: -1, pl_filter: String::new(), pl_delete_ask: None,
             hotkey_record: None, lyric_menu: false, grid_filter: 0, toast: None, toast_at: 0,
+            toast_ms: 0,
             lrc_prev: -1, lrc_seen: -1, lrc_anim_at: 0, hover_at: 0, hover_scope: 0,
             immersive: false, lrc_y: 0.0, anim: false, queue_open: false,
-            queue_scroll: 0.0, queue_scroll_t: 0.0, queue_hover: None, queue_pressed: None,
+            queue_scroll: 0.0, queue_hover: None, queue_pressed: None,
             queue_selected: None, queue_drag: None, queue_drop: 0, scan: None,
             pending_scan: None, restore_queue_pending: true, notice: None, settings_page: 0,
             anim_page_at: 0, anim_pop_at: 0, press_scale: 1.0, press_from: 1.0,
-            press_at: 0, press_target: 1.0, scroll_list_from: 0.0, scroll_list_at: 0,
-            scroll_list_last: 0.0, queue_scroll_from: 0.0, queue_scroll_at: 0,
-            queue_scroll_last: 0.0,
+            press_at: 0, press_target: 1.0,
         }
     }
 
@@ -636,10 +639,21 @@ impl State {
         }
     }
 
+    /// 轻提示是否正处于滑入或到期前淡出阶段（ticker 需要继续重绘）。
+    pub(crate) fn toast_animating_at(&self, now: u64) -> bool {
+        if self.toast.is_none() { return false; }
+        let in_t = crate::anim::raw_progress(self.toast_at, now, crate::anim::D_TOAST_IN) < 1.0;
+        let el = now.saturating_sub(self.toast_at);
+        let out_t = el + crate::anim::D_TOAST_OUT as u64 >= self.toast_ms
+            && el < self.toast_ms;
+        in_t || out_t
+    }
+
     /// Toast / OSD 轻提示：同一时刻只显示一条，过期由 `step_anim` 清理。
     pub(crate) fn toast_msg(&mut self, msg: impl Into<String>, ms: u64) {
         self.toast = Some(msg.into());
         self.toast_at = crate::anim::now_ms();
+        self.toast_ms = ms;
         let hwnd = crate::l_hwnd();
         if !hwnd.is_null() {
             unsafe { winapi::um::winuser::SetTimer(hwnd, crate::TOAST_TIMER, ms as u32, None); }
@@ -700,33 +714,8 @@ impl State {
         }
     }
 
-    /// 从队列里移除第 `i` 项。**不改变正在播放的曲目**——只是它不再属于待播序列。
-    fn chase(cur: &mut f32, from: &mut f32, at: &mut u64, last: &mut f32,
-             target: f32, now: u64, dur: u32) -> bool {
-        // 位置已经到位时不能仅因目标值与上次不同就启动一轮空动画：
-        // 滚轮写入目标后位置也同步到位，之前每次滚轮都会白跑 220ms 的 60Hz 全窗重绘。
-        if (target - *cur).abs() <= 0.001 {
-            *cur = target;
-            *from = target;
-            *last = target;
-            return false;
-        }
-        if (target - *last).abs() > 0.0001 {
-            *from = *cur;
-            *at = now;
-            *last = target;
-        }
-        let p = crate::anim::progress(*at, now, dur);
-        *cur = *from + (target - *from) * p;
-        if p >= 1.0 {
-            *cur = target;
-            return false;
-        }
-        true
-    }
-
     /// 每帧推进一步缓动；返回 true 表示动画还没停，ticker 要继续叫醒。
-    /// 只用位置追目标这一种插值，内存里没有轨迹，也没有分配。
+    /// 只用时间驱动的进度插值，内存里没有轨迹，也没有分配。
     pub(crate) fn step_anim(&mut self) -> bool {
         let mut busy = false;
         let now = crate::anim::now_ms();
@@ -755,15 +744,7 @@ impl State {
         if crate::anim::raw_progress(self.anim_pop_at, now, crate::anim::D_POP) < 1.0 {
             busy = true;
         }
-
-        // 滚动：统一改时间驱动（§2.3.4）。拖拽直接写 `cur`，
-        // 目标跟着变，`chase` 会重记起点但不会让位置滞后（cur == 目标时不动）。
-        if Self::chase(&mut self.scroll_list, &mut self.scroll_list_from, &mut self.scroll_list_at,
-                       &mut self.scroll_list_last, self.scroll_list_t, now, crate::anim::D_SLIDE) {
-            busy = true;
-        }
-        if Self::chase(&mut self.queue_scroll, &mut self.queue_scroll_from, &mut self.queue_scroll_at,
-                       &mut self.queue_scroll_last, self.queue_scroll_t, now, crate::anim::D_SLIDE) {
+        if self.toast_animating_at(now) {
             busy = true;
         }
 
@@ -813,10 +794,18 @@ impl State {
         use crate::ticker::*;
         let mut m = 0u8;
         if crate::anim::raw_progress(self.anim_page_at, now, crate::anim::D_PAGE) < 1.0 {
-            m |= DIRTY_MAIN;
+            // 设置页 / 沉浸页是整窗覆盖：只失效 main_panel 会留下左半边旧画面
+            m |= if self.immersive || self.view == View::Settings { DIRTY_IMM } else { DIRTY_MAIN };
         }
         if crate::anim::raw_progress(self.anim_pop_at, now, crate::anim::D_POP) < 1.0 {
-            m |= DIRTY_QUEUE;
+            // 只有队列弹窗自己落在小窗矩形内；右键菜单 / 确认框 / 歌词菜单可能出现在任意位置
+            let sole_queue = self.queue_open && self.ctx.is_none()
+                && !self.close_ask && self.pl_delete_ask.is_none() && !self.lyric_menu;
+            m |= if sole_queue { DIRTY_QUEUE } else { DIRTY_IMM };
+        }
+        if self.toast_animating_at(now) {
+            // 轻提示居中浮在内容区上方，位置不固定落在单个面板
+            m |= DIRTY_IMM;
         }
         if crate::anim::raw_progress(self.hover_at, now, crate::anim::D_TAP) < 1.0 {
             m |= if self.hover_scope == 0 {
@@ -828,14 +817,8 @@ impl State {
             || self.press_target != 1.0 {
             m |= if self.immersive { DIRTY_IMM } else { DIRTY_MAIN | DIRTY_BAR };
         }
-        if (self.scroll_list - self.scroll_list_t).abs() > 0.001 {
-            m |= DIRTY_MAIN;
-            if self.queue_open { m |= DIRTY_QUEUE; }
-        } else if self.scroll_fade > 0.0 || self.scroll_hold > 0 {
+        if self.scroll_fade > 0.0 || self.scroll_hold > 0 {
             m |= DIRTY_SCROLL;
-        }
-        if (self.queue_scroll - self.queue_scroll_t).abs() > 0.001 {
-            m |= DIRTY_QUEUE;
         }
         if self.immersive
             && crate::anim::raw_progress(self.lrc_anim_at, now, crate::anim::D_LYRIC) < 1.0 {
@@ -845,18 +828,14 @@ impl State {
     }
 
     /// 列表滚轮：**立即到位**，不做缓动。
-    /// 之前是「目标跳一屏、位置每帧追 45%」，快速连滚时就是猛冲加急停；
-    /// 滚轮本来就该跟手，缓动只留给滚动条拖拽。
     pub(crate) fn wheel_list(&mut self, dy: f32, max: f32) {
         self.scroll_list = (self.scroll_list + dy).clamp(0.0, max);
-        self.scroll_list_t = self.scroll_list;
         self.scroll_hold = 12;
     }
 
-    /// 跳转类动作（A-Z、定位当前）：位置和目标一起给，瞬移不拖影。
+    /// 跳转类动作（A-Z、定位当前）：瞬移不拖影。
     pub(crate) fn jump_list(&mut self, v: f32, max: f32) {
-        self.scroll_list_t = v.clamp(0.0, max);
-        self.scroll_list = self.scroll_list_t;
+        self.scroll_list = v.clamp(0.0, max);
         self.scroll_hold = 12;
     }
 
@@ -1093,24 +1072,6 @@ mod tests {
         assert_eq!(norm_artist("   "), "未知艺术家");
         // 只有分隔符时也应落到兜底，而不是空串
         assert_eq!(norm_artist("&"), "未知艺术家");
-    }
-
-    /// 滚动位置已经等于目标时，不能再返回“忙”去叫醒 60Hz ticker。
-    #[test]
-    fn chase_at_target_is_idle() {
-        let (mut cur, mut from, mut at, mut last) = (120.0, 0.0, 0, 0.0);
-        assert!(!State::chase(&mut cur, &mut from, &mut at, &mut last, 120.0, 1_000, 220));
-        assert_eq!((cur, from, at, last), (120.0, 120.0, 0, 120.0));
-    }
-
-    #[test]
-    fn chase_reaches_target_without_overshoot() {
-        let (mut cur, mut from, mut at, mut last) = (0.0, 0.0, 0, 0.0);
-        assert!(State::chase(&mut cur, &mut from, &mut at, &mut last, 100.0, 1_100, 220));
-        assert!(State::chase(&mut cur, &mut from, &mut at, &mut last, 100.0, 1_210, 220));
-        assert!(cur > 0.0 && cur < 100.0);
-        assert!(!State::chase(&mut cur, &mut from, &mut at, &mut last, 100.0, 2_000, 220));
-        assert_eq!(cur, 100.0);
     }
 
     /// 排序桶必须忽略前导标点，否则《开不了口》会落到 '#'。

@@ -293,7 +293,6 @@ pub(crate) fn reload_library(state: &Rc<RefCell<State>>, audio: &Audio, canvas: 
         s.lrc.clear();
         s.lrc_idx = -1;
         s.scroll_list = 0.0;
-        s.scroll_list_t = 0.0;
         s.hover_folder = None;
         s.hover_row = None;
         s.cache.cover_gen += 1; // in-flight decodes belong to the old index space
@@ -500,10 +499,21 @@ pub(crate) fn want_signature(s: &State, l: &crate::layout::Layout) -> u64 {
     h.finish()
 }
 
-/// 收集当前屏幕需要的 160px 封面：当前播放与详情主图、队列弹窗、当前可见列表与网格行。
-/// 底栏、沉浸页、首页 Hero 共用当前曲目封面；总张数上限 18，避免把整库封面拉进内存。
+/// 可见行窗口：返回 `(first, end)`，`end` 含底部半行与余量。
+fn list_window(len: usize, scroll: f32, row_h: f32, view_h: f32) -> (usize, usize) {
+    if len == 0 || row_h <= 0.0 {
+        return (0, 0);
+    }
+    let first = (scroll.max(0.0) / row_h).floor() as usize;
+    let count = (view_h.max(0.0) / row_h) as usize + 2;
+    (first.min(len), (first + count).min(len))
+}
+
+/// 收集当前屏幕需要的 256px 封面：当前播放与详情主图、当前可见列表与网格行，
+/// 再在容量允许时预取前后几行。总张数上限 24（18 张屏幕可见 + 当前曲 + 预取余量），
+/// 最坏约 6.3MB，实测常态与峰值均 < 20MB。
 pub(crate) fn want_set(s: &State, l: &crate::layout::Layout, want: &mut Vec<u64>) {
-    const COVER_CAP: usize = 18;
+    const COVER_CAP: usize = 24;
     want.clear();
     if !s.cfg.show_covers {
         return;
@@ -525,23 +535,11 @@ pub(crate) fn want_set(s: &State, l: &crate::layout::Layout, want: &mut Vec<u64>
         _ => {}
     }
 
-    // 2) 右下角队列小窗里的可见行
-    if s.queue_open {
-        let list = s.queue_display();
-        let row_h = l.queue_row_h();
-        let first = (s.queue_scroll / row_h).floor().max(0.0) as usize;
-        let count = (l.queue_list_h() / row_h) as usize + 2;
-        for &ti in list.iter().skip(first).take(count) {
-            add(track_key(ti));
-        }
-    }
-
-    // 3) 主列表（搜索 / 首页 / 全部歌曲 / 详情 / 歌单 / 队列页）
-    let rows_spec: Option<(&[usize], f32, f32, f32)> = if !s.search_query.trim().is_empty() {
+    // 2) 当前页面的可见封面（优先级高于队列小窗与预取）
+    if !s.search_query.trim().is_empty() {
         let sl = l.search_layout(s.search_artist_hits.len(),
                                  s.search_album_hits.len(), s.search_hits.len());
         let view_bottom = l.main_y + l.main_h;
-        // 搜索页的歌手 / 专辑卡片封面
         for (i, &ai) in s.search_artists().iter().take(sl.artist_cols).enumerate() {
             let r = sl.artist_card(l, i);
             let y = r.top as f32 - s.scroll_list;
@@ -560,30 +558,76 @@ pub(crate) fn want_set(s: &State, l: &crate::layout::Layout, want: &mut Vec<u64>
         }
         let list = s.search_results();
         let vh = (view_bottom - 12.0 - sl.list_top).max(0.0);
-        Some((list, s.scroll_list, crate::layout::list_row_h(), vh))
+        let (first, end) = list_window(list.len(), s.scroll_list, crate::layout::list_row_h(), vh);
+        for &ti in &list[first..end] {
+            add(track_key(ti));
+        }
+        // 前后预取：滚轮滚一次时封面已经在路上了
+        for &ti in list.iter().skip(end).take(4) {
+            add(track_key(ti));
+        }
+        let back = first.saturating_sub(2);
+        for &ti in list.iter().skip(back).take(first - back) {
+            add(track_key(ti));
+        }
     } else {
         match s.view {
             View::Library => {
-                let off = l.home_list_top() - l.main_y;
-                let first = ((s.scroll_list - off) / crate::layout::list_row_h()).floor().max(0.0) as usize;
-                let count = (l.main_h / crate::layout::list_row_h()) as usize + 2;
-                for &ti in s.order.iter().skip(first).take(count) {
+                let (first, end) = list_window(s.order.len(), s.scroll_list,
+                                               crate::layout::list_row_h(), l.home_list_h());
+                for &ti in &s.order[first..end] {
                     add(track_key(ti));
                 }
-                None
+                for &ti in s.order.iter().skip(end).take(6) {
+                    add(track_key(ti));
+                }
+                let back = first.saturating_sub(4);
+                for &ti in s.order.iter().skip(back).take(first - back) {
+                    add(track_key(ti));
+                }
             }
             View::AllSongs | View::Playlist(_) | View::PlaylistAdd(_) => {
-                Some((&s.order, s.scroll_list, crate::layout::list_row_h(),
-                      l.list_view_h(s.view)))
+                let (first, end) = list_window(s.order.len(), s.scroll_list,
+                                               crate::layout::list_row_h(), l.list_view_h(s.view));
+                for &ti in &s.order[first..end] {
+                    add(track_key(ti));
+                }
+                for &ti in s.order.iter().skip(end).take(4) {
+                    add(track_key(ti));
+                }
+                let back = first.saturating_sub(2);
+                for &ti in s.order.iter().skip(back).take(first - back) {
+                    add(track_key(ti));
+                }
             }
             View::Artist(_) | View::Album(_) => {
-                Some((&s.order, s.scroll_list, crate::layout::list_row_h(),
-                      l.detail_list_h()))
+                let (first, end) = list_window(s.order.len(), s.scroll_list,
+                                               crate::layout::list_row_h(), l.detail_list_h());
+                for &ti in &s.order[first..end] {
+                    add(track_key(ti));
+                }
+                for &ti in s.order.iter().skip(end).take(4) {
+                    add(track_key(ti));
+                }
+                let back = first.saturating_sub(2);
+                for &ti in s.order.iter().skip(back).take(first - back) {
+                    add(track_key(ti));
+                }
             }
             View::Queue => {
                 let list = s.queue_display();
-                Some((list, s.scroll_list, crate::layout::queue_row_h(),
-                      l.list_view_h(View::Queue)))
+                let (first, end) = list_window(list.len(), s.scroll_list,
+                                               crate::layout::queue_row_h(), l.list_view_h(View::Queue));
+                for &ti in &list[first..end] {
+                    add(track_key(ti));
+                }
+                for &ti in list.iter().skip(end).take(4) {
+                    add(track_key(ti));
+                }
+                let back = first.saturating_sub(2);
+                for &ti in list.iter().skip(back).take(first - back) {
+                    add(track_key(ti));
+                }
             }
             View::Albums => {
                 let order = s.visible_album_order();
@@ -594,24 +638,34 @@ pub(crate) fn want_set(s: &State, l: &crate::layout::Layout, want: &mut Vec<u64>
                     let scroll = s.scroll_list;
                     let first_row = (scroll / step).floor().max(0.0) as usize;
                     let last_row = ((scroll + l.grid_view_h()) / step).ceil().max(0.0) as usize;
-                    let start = first_row * cols;
+                    let start = (first_row * cols).min(order.len());
                     let end = ((last_row + 1) * cols).min(order.len());
-                    for i in start..end {
-                        if let Some(&ai) = order.get(i) {
-                            add(s.album_key_of_idx(ai));
-                        }
+                    for &ai in &order[start..end] {
+                        add(s.album_key_of_idx(ai));
+                    }
+                    // 预取下一行与上一行
+                    let next_end = (end + cols).min(order.len());
+                    for &ai in order.iter().take(next_end).skip(end) {
+                        add(s.album_key_of_idx(ai));
+                    }
+                    let prev_start = first_row.saturating_sub(1) * cols;
+                    for &ai in order.iter().take(start).skip(prev_start) {
+                        add(s.album_key_of_idx(ai));
                     }
                 } else {
                     let rh = crate::layout::card_row_h();
-                    let first = (s.scroll_list / rh).floor().max(0.0) as usize;
-                    let count = (l.grid_view_h() / rh) as usize + 2;
-                    for i in first..(first + count).min(order.len()) {
-                        if let Some(&ai) = order.get(i) {
-                            add(s.album_key_of_idx(ai));
-                        }
+                    let (first, end) = list_window(order.len(), s.scroll_list, rh, l.grid_view_h());
+                    for &ai in &order[first..end] {
+                        add(s.album_key_of_idx(ai));
+                    }
+                    for &ai in order.iter().skip(end).take(4) {
+                        add(s.album_key_of_idx(ai));
+                    }
+                    let back = first.saturating_sub(2);
+                    for &ai in order.iter().skip(back).take(first - back) {
+                        add(s.album_key_of_idx(ai));
                     }
                 }
-                None
             }
             View::Artists => {
                 let order = s.visible_artist_order();
@@ -622,32 +676,44 @@ pub(crate) fn want_set(s: &State, l: &crate::layout::Layout, want: &mut Vec<u64>
                     let scroll = s.scroll_list;
                     let first_row = (scroll / step).floor().max(0.0) as usize;
                     let last_row = ((scroll + l.grid_view_h()) / step).ceil().max(0.0) as usize;
-                    let start = first_row * cols;
+                    let start = (first_row * cols).min(order.len());
                     let end = ((last_row + 1) * cols).min(order.len());
-                    for i in start..end {
-                        if let Some(&ai) = order.get(i) {
-                            add(s.artist_cover_key(ai));
-                        }
+                    for &ai in &order[start..end] {
+                        add(s.artist_cover_key(ai));
+                    }
+                    let next_end = (end + cols).min(order.len());
+                    for &ai in order.iter().take(next_end).skip(end) {
+                        add(s.artist_cover_key(ai));
+                    }
+                    let prev_start = first_row.saturating_sub(1) * cols;
+                    for &ai in order.iter().take(start).skip(prev_start) {
+                        add(s.artist_cover_key(ai));
                     }
                 } else {
                     let rh = crate::layout::card_row_h();
-                    let first = (s.scroll_list / rh).floor().max(0.0) as usize;
-                    let count = (l.grid_view_h() / rh) as usize + 2;
-                    for i in first..(first + count).min(order.len()) {
-                        if let Some(&ai) = order.get(i) {
-                            add(s.artist_cover_key(ai));
-                        }
+                    let (first, end) = list_window(order.len(), s.scroll_list, rh, l.grid_view_h());
+                    for &ai in &order[first..end] {
+                        add(s.artist_cover_key(ai));
+                    }
+                    for &ai in order.iter().skip(end).take(4) {
+                        add(s.artist_cover_key(ai));
+                    }
+                    let back = first.saturating_sub(2);
+                    for &ai in order.iter().skip(back).take(first - back) {
+                        add(s.artist_cover_key(ai));
                     }
                 }
-                None
             }
-            _ => None,
+            _ => {}
         }
-    };
-    if let Some((list, scroll, row_h, view_h)) = rows_spec {
-        let first = (scroll / row_h).floor().max(0.0) as usize;
-        let count = (view_h / row_h) as usize + 2;
-        for &ti in list.iter().skip(first).take(count) {
+    }
+
+    // 3) 右下角队列小窗里的可见行（在容量剩余时补充）
+    if s.queue_open {
+        let list = s.queue_display();
+        let (first, end) = list_window(list.len(), s.queue_scroll,
+                                       l.queue_row_h(), l.queue_list_h());
+        for &ti in &list[first..end] {
             add(track_key(ti));
         }
     }
@@ -657,7 +723,7 @@ pub(crate) fn want_set(s: &State, l: &crate::layout::Layout, want: &mut Vec<u64>
 
 #[cfg(test)]
 mod tests {
-    use super::resume_target;
+    use super::{list_window, resume_target};
 
     #[test]
     fn resume_only_when_paused_enabled_and_positioned() {
@@ -666,5 +732,15 @@ mod tests {
         assert_eq!(resume_target(false, false, 500, Some(3)), None);
         assert_eq!(resume_target(false, true, 0, Some(3)), None);
         assert_eq!(resume_target(false, true, 500, None), None);
+    }
+
+    /// 可见行窗口：空表安全、含底部半行余量、滚动越界时钳到末尾。
+    #[test]
+    fn cover_window_covers_visible_rows_with_headroom() {
+        assert_eq!(list_window(0, 0.0, 54.0, 600.0), (0, 0));
+        assert_eq!(list_window(100, 0.0, 54.0, 540.0), (0, 12));
+        assert_eq!(list_window(30, 270.0, 54.0, 540.0), (5, 17));
+        assert_eq!(list_window(30, 99999.0, 54.0, 540.0), (30, 30));
+        assert_eq!(list_window(100, 10.0, 0.0, 600.0), (0, 0));
     }
 }

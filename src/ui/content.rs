@@ -19,9 +19,9 @@ pub(crate) use crate::ui::settings::hit_settings;
 /// 搜索结果页的库头控制行：只画一个「播放全部」按钮。
 pub(crate) unsafe fn draw_header_controls(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let pb = l.play_all_btn();
-    widgets::button(g, hdc, pb, widgets::ButtonKind::Primary, "播放全部",
+    widgets::button_ex(g, hdc, pb, widgets::ButtonKind::Primary, "播放全部",
                     Some(Icon::Play), s.hover_btn == ids::PLAY_ALL,
-                    s.pressed_btn == ids::PLAY_ALL);
+                    s.pressed_btn == ids::PLAY_ALL, s.has_visible());
 }
 
 
@@ -59,16 +59,16 @@ unsafe fn draw_all_songs(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     widgets::title_with_meta(hdc, x, l.view_top() + crate::layout::PAD_TOP + 17.0, "全部歌曲",
                              &format!("{} 首歌", s.alive_count()), l.content_w());
 
-    // 播放全部
+    // 播放全部（空曲库时禁用）
     let pb = l.play_all_btn();
-    widgets::button(g, hdc, pb, widgets::ButtonKind::Primary, "播放全部",
+    widgets::button_ex(g, hdc, pb, widgets::ButtonKind::Primary, "播放全部",
                     Some(Icon::Play), s.hover_btn == ids::PLAY_ALL,
-                    s.pressed_btn == ids::PLAY_ALL);
+                    s.pressed_btn == ids::PLAY_ALL, s.has_visible());
 
     let table_top = l.table_top(View::AllSongs);
     let view_h = l.list_view_h(View::AllSongs);
     library::draw_song_table(g, hdc, s, l, table_top, view_h, list_row_h(),
-        &s.order, false, "还没有音乐，点左下角「设置」添加文件夹");
+        &s.order, false, None, "还没有音乐，点左下角「设置」添加文件夹");
     draw_locate(g, hdc, s, l);
 }
 
@@ -132,18 +132,21 @@ pub(crate) fn hit_toolbar(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) ->
         return false;
     }
     if s.view == View::Library {
-        let scroll = s.scroll_list.clamp(0.0, l.home_max_scroll(s.order.len())).round();
-        let cy = l.home_section_cy() - scroll;
+        let cy = l.home_section_cy();
         let r = rect(l.content_left(), cy - 16.0, 180.0, 32.0);
         if rect_hit(&r, x, y) { h.btn = ids::ALL_SONGS_BTN; return true; }
     }
     if matches!(s.view, View::Playlist(_)) {
-        for (r, id) in [(l.pl_play_all_btn(), ids::PL_PLAY_ALL),
-                        (l.pl_shuffle_btn(), ids::PL_SHUFFLE),
-                        (l.pl_add_btn(), ids::PL_ADD),
-                        (l.pl_rename_btn(), ids::PL_RENAME),
-                        (l.pl_filter_box(), ids::PL_FILTER)] {
-            if rect_hit(&r, x, y) { h.btn = id; return true; }
+        let has_tracks = !s.order.is_empty();
+        let can_add = s.alive_count() > 0;
+        for (r, id, enabled) in [
+            (l.pl_play_all_btn(), ids::PL_PLAY_ALL, has_tracks),
+            (l.pl_shuffle_btn(), ids::PL_SHUFFLE, has_tracks),
+            (l.pl_add_btn(), ids::PL_ADD, can_add),
+            (l.pl_rename_btn(), ids::PL_RENAME, true),
+            (l.pl_filter_box(), ids::PL_FILTER, true),
+        ] {
+            if enabled && rect_hit(&r, x, y) { h.btn = id; return true; }
         }
     }
     if matches!(s.view, View::PlaylistAdd(_)) && rect_hit(&l.pl_done_btn(), x, y) {
@@ -163,20 +166,11 @@ pub(crate) fn hit_mode(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -> bo
         return false;
     }
     if s.view == View::Library {
-        // 首页 Hero 上的两个按钮：暂停 / 播放、查看专辑。
-        // 几何统一走 `layout::hero_btn`，与绘制完全同源（按钮宽度按文字实测）。
-        let scroll = s.scroll_list.clamp(0.0, l.home_max_scroll(s.order.len())).round();
-        if rect_hit(&l.hero_btn(0, scroll, s.playing), x, y) {
-            h.btn = ids::HERO_PLAY;
-            return true;
-        }
-        if rect_hit(&l.hero_btn(1, scroll, s.playing), x, y) {
-            h.btn = ids::HERO_ALBUM;
-            return true;
-        }
+        // 首页已无 Hero 栏，没有 Hero 按钮可点
         return false;
     }
     if matches!(s.view, View::Artist(_) | View::Album(_)) {
+        if s.order.is_empty() { return false; }
         if rect_hit(&l.detail_btn(0), x, y) {
             h.btn = ids::PLAY_ALL;
             return true;
@@ -241,6 +235,83 @@ pub(crate) fn scroll_max(s: &State, l: &Layout) -> f32 {
     }
 }
 
+/// 当前视图滚动条的几何与归属（绘制、悬停、拖拽共用同一份）。
+/// 返回 `(queue, geom)`：`queue = true` 表示队列小窗，滚动量写 `queue_scroll`；
+/// 其余都写 `scroll_list`。几何与各页面 `scroll::bar` 调用逐项对齐。
+pub(crate) fn scroll_bar(s: &State, l: &Layout) -> Option<(bool, crate::ui::scroll::BarGeom)> {
+    if s.queue_open {
+        let content = s.queue_display().len() as f32 * l.queue_row_h();
+        let max = s.queue_max_scroll(l);
+        let r = l.queue_rect();
+        return crate::ui::scroll::geom(r.right as f32 - 8.0, l.queue_list_top(),
+                                       l.queue_list_h(), s.queue_scroll.clamp(0.0, max),
+                                       max, content)
+            .map(|g| (true, g));
+    }
+    if s.view == View::Settings {
+        let v = l.settings_view();
+        let top = v.top as f32;
+        let view_h = (v.bottom - v.top) as f32;
+        let max = crate::ui::settings::max_scroll(s, l);
+        let content = crate::ui::settings::content_height(s, l);
+        return crate::ui::scroll::geom(l.main_x + l.main_w - 6.0, top, view_h,
+                                       s.scroll_list.clamp(0.0, max), max, content)
+            .map(|g| (false, g));
+    }
+    let track_x = l.main_x + l.main_w - 6.0;
+    let (top, view_h, content): (f32, f32, f32) = if !s.search_query.is_empty() {
+        let sl = l.search_layout(s.search_artist_hits.len(),
+                                 s.search_album_hits.len(), s.search_hits.len());
+        let btop = l.search_body_top();
+        let vh = ((l.main_y + l.main_h - 12.0) - btop).max(0.0);
+        (btop, vh, (sl.end_y - btop).max(vh))
+    } else {
+        match s.view {
+            View::Library => (l.home_list_top(), l.home_list_h(), s.order.len() as f32 * list_row_h()),
+            View::Artists | View::Albums => {
+                let artists = s.view == View::Artists;
+                let grid = if artists { s.artist_grid } else { s.album_grid };
+                let n = if artists {
+                    s.visible_artist_order().len()
+                } else {
+                    s.visible_album_order().len()
+                };
+                (l.grid_area_top(), l.grid_view_h(), l.grid_content_h(n, artists, grid))
+            }
+            View::Playlists => {
+                let n = s.cfg.playlists.len();
+                (l.pl_rows_top(), l.pl_view_h(), n as f32 * l.pl_row_h())
+            }
+            View::Artist(_) | View::Album(_) => {
+                (l.detail_list_top(), l.detail_list_h(),
+                 s.order.len() as f32 * list_row_h())
+            }
+            View::Queue => {
+                let content = s.queue_display().len() as f32 * queue_row_h();
+                (l.list_top(View::Queue), l.list_view_h(View::Queue), content)
+            }
+            _ => {
+                let top = l.list_top(s.view);
+                (top, l.list_view_h(s.view), s.order.len() as f32 * list_row_h())
+            }
+        }
+    };
+    let max = scroll_max(s, l);
+    crate::ui::scroll::geom(track_x, top, view_h, s.scroll_list.clamp(0.0, max), max, content)
+        .map(|g| (false, g))
+}
+
+/// 写入滚动位置（滚轮立即到位，拖拽直接跟手）。
+pub(crate) fn apply_scroll(s: &mut State, queue: bool, v: f32) {
+    if queue {
+        s.queue_scroll = v;
+    } else {
+        s.scroll_list = v;
+    }
+    s.scroll_hold = 12;
+    s.scroll_fade = 1.0;
+}
+
 /// 列表行命中（歌曲表 / 队列页 / 歌单页 / 网格）。
 pub(crate) fn hit_rows(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) {
     // 空态按钮
@@ -295,10 +366,12 @@ pub(crate) fn hit_rows(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) {
     }
 
     if s.view == View::Queue {
-        if rect_hit(&l.queue_page_clear_btn(), x, y) { h.btn = ids::QUEUE_CLEAR_PAGE; return; }
-        if rect_hit(&l.queue_save_btn(), x, y) { h.btn = ids::QUEUE_SAVE; return; }
-        let top = l.list_top(View::Queue);
         let n = s.queue_display().len();
+        if n > 0 {
+            if rect_hit(&l.queue_page_clear_btn(), x, y) { h.btn = ids::QUEUE_CLEAR_PAGE; return; }
+            if rect_hit(&l.queue_save_btn(), x, y) { h.btn = ids::QUEUE_SAVE; return; }
+        }
+        let top = l.list_top(View::Queue);
         let row_h = queue_row_h();
         let max = (n as f32 * row_h - l.list_view_h(View::Queue)).max(0.0);
         let scroll = s.scroll_list.clamp(0.0, max).round();
@@ -331,31 +404,16 @@ pub(crate) fn hit_rows(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) {
         return;
     }
 
-    // 首页：整页滚动（标题/Hero/表头/行一起上移）。滚到下方时行会出现在
-    // 原始 `home_list_top()` 之上，所以判断必须从视口顶 `main_y` 起算，
-    // 不能用未滚动的 list_top 当上限——否则上方可见行全部点不到。
-    if s.view == View::Library {
-        let scroll = s.scroll_list.clamp(0.0, l.home_max_scroll(s.rows.len())).round();
-        let list_top = l.home_list_top();
-        if y >= l.main_y && y < l.main_y + l.main_h
-            && x >= l.main_x && x < l.main_x + l.main_w {
-            let rel = y - list_top + scroll;
-            if rel >= 0.0 && rel < s.rows_h {
-                let i = s.row_at(rel);
-                if s.rows.get(i).is_some() { h.row = Some(i); }
-            }
-        }
-        return;
-    }
-
-    // 歌曲表类视图
+    // 歌曲表类视图（首页与全部歌曲页同构：标题与表头固定，只滚列表）
     let table_top = match s.view {
         View::Artist(_) | View::Album(_) => l.detail_table_top(),
+        View::Library => l.home_table_top(),
         _ => l.table_top(s.view),
     };
     let list_top = table_top + crate::layout::THEAD_H;
     let view_h = match s.view {
         View::Artist(_) | View::Album(_) => l.detail_list_h(),
+        View::Library => l.home_list_h(),
         _ => (l.main_y + l.main_h - 12.0 - list_top).max(0.0),
     };
     let max = (s.rows_h - view_h).max(0.0);

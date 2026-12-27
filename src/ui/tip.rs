@@ -50,6 +50,7 @@ fn button_label(btn: u8) -> Option<&'static str> {
         ids::SET_REPLAY => Some("音量归一化（ReplayGain）"),
         ids::FOLDERS_FOLD => Some("展开 / 收起文件夹"),
         ids::PLAYLISTS_FOLD => Some("展开 / 收起歌单"),
+        ids::PLAYLISTS_ALL | ids::SIDEBAR_MORE => Some("查看全部歌单"),
         ids::QUEUE_CLEAR_POPUP | ids::QUEUE_CLEAR_PAGE => Some("清空播放队列"),
         ids::QUEUE_SAVE => Some("队列保存为歌单"),
         ids::QUEUE_CLOSE | ids::QUEUE_DISMISS => Some("关闭队列"),
@@ -58,8 +59,6 @@ fn button_label(btn: u8) -> Option<&'static str> {
         ids::PL_SHUFFLE => Some("随机播放歌单"),
         ids::PL_FILTER => Some("筛选歌单"),
         ids::IMM_EXPAND => Some("进入沉浸播放"),
-        ids::HERO_PLAY => Some("播放 / 暂停"),
-        ids::HERO_ALBUM => Some("查看当前专辑"),
         ids::NAV_BACK => Some("返回"),
         ids::NAV_FORWARD => Some("前进"),
         ids::ARTIST_GRID | ids::ALBUM_GRID => Some("网格视图"),
@@ -142,12 +141,20 @@ pub(crate) unsafe fn draw(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     text_center_y(hdc, &txt, x + PAD_X, y + h * 0.5, c_text2(), F_XS, W_REG);
 }
 
-/// 轻提示 / OSD：居中贴在底栏上方，自动过期由 `State::step_anim` 清理。
+/// 轻提示 / OSD：居中贴在底栏上方，自动过期由 `TOAST_TIMER` 清理。
+/// 出现时上滑淡入；到期前 `D_TOAST_OUT` 毫秒下滑并用底色蒙版淡出（GDI 文字无 alpha）。
 pub(crate) unsafe fn draw_toast(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let Some(txt) = s.toast.as_deref() else { return; };
     let now = crate::anim::now_ms();
-    let p = crate::anim::progress(s.toast_at, now, 180);
-    let dy = (1.0 - p) * 8.0;
+    let p = crate::anim::progress(s.toast_at, now, crate::anim::D_TOAST_IN);
+    let elapsed = now.saturating_sub(s.toast_at);
+    let remain = s.toast_ms.saturating_sub(elapsed);
+    let out = if s.toast_ms > 0 && remain < crate::anim::D_TOAST_OUT as u64 {
+        (1.0 - remain as f32 / crate::anim::D_TOAST_OUT as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dy = (1.0 - p) * 8.0 + out * 8.0;
     let mut st: u32 = 0;
     let saved = if dy > 0.01 {
         let ok = crate::render::gfx::GdipSaveGraphics(g, &mut st) == 0;
@@ -173,6 +180,10 @@ pub(crate) unsafe fn draw_toast(g: *mut c_void, hdc: HDC, s: &State, l: &Layout)
     text_center_y(hdc, &shown, x + (w - tw2) * 0.5, y + h * 0.5,
                   crate::theme::c_text(), crate::theme::scale::F_SM,
                   crate::theme::scale::W_MED);
+    if out > 0.0 {
+        // 到期前淡出：用底色蒙版覆盖卡片，视觉上即整卡渐隐
+        fill_round(g, x, y, w, h, crate::theme::scale::R_LG, ga((out * 220.0) as u8, th().bg));
+    }
     if dy > 0.01 {
         crate::render::gfx::set_offset(0.0, 0.0);
         if saved { crate::render::gfx::GdipRestoreGraphics(g, st); }

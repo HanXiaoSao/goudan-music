@@ -9,11 +9,11 @@ use crate::layout::{rect_hit, Layout};
 use crate::state::{State, View};
 use crate::theme::scale::*;
 use crate::theme::{
-    c_mute, c_text, c_text2, g_accent, g_hover_bg, g_line, g_mute, g_sel_bg, g_side, g_text,
+    c_mute, c_text, c_text2, g_accent, g_line, g_mute, g_sel_bg, g_side, g_text,
 };
 use crate::ui::icons::Icon;
 use crate::ui::ids;
-use crate::ui::Hit;
+use crate::ui::{widgets, Hit};
 
 fn nav_active(s: &State, i: usize) -> bool {
     match i {
@@ -21,6 +21,18 @@ fn nav_active(s: &State, i: usize) -> bool {
         1 => matches!(s.view, View::Artists | View::Artist(_)),
         2 => matches!(s.view, View::Albums | View::Album(_)),
         _ => s.view == View::Queue,
+    }
+}
+
+/// 折叠分组（歌单 / 文件夹）在容量有限时的行分配：
+/// 超出容量时最后一格让给「还有 N 个…」提示行，返回 `(实际行数, 溢出数量)`。
+fn fold_slots(total: usize, cap: usize) -> (usize, usize) {
+    if cap == 0 {
+        (0, 0)
+    } else if total > cap {
+        (cap - 1, total - (cap - 1))
+    } else {
+        (total, 0)
     }
 }
 
@@ -35,8 +47,9 @@ unsafe fn side_row(
     let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
     if active {
         fill_round(g, x, y, w, h, R_MD, g_sel_bg());
-    } else if hover {
-        fill_round(g, x, y, w, h, R_MD, g_hover_bg());
+    } else {
+        let fill = widgets::hover_fill(hover);
+        if fill != 0 { fill_round(g, x, y, w, h, R_MD, fill); }
     }
     let cy = y + h * 0.5;
     if active {
@@ -46,7 +59,7 @@ unsafe fn side_row(
     let tx = if icon.is_some() || dot.is_some() { x + 40.0 } else { x + 12.0 };
     if let Some(ic) = icon {
         draw_icon(g, hdc, ic, x + 12.0 + icon_sz * 0.5, cy, icon_sz,
-                  if active { g_accent() } else { g_mute() });
+                  if active { crate::theme::g_accent_text() } else { g_mute() });
     }
     if let Some((tr, tg, tb)) = dot {
         fill_round(g, x + 15.5, cy - 4.5, 9.0, 9.0, 4.5, crate::theme::argb(255, tr, tg, tb));
@@ -69,9 +82,10 @@ pub(crate) unsafe fn draw_sidebar(g: *mut c_void, hdc: HDC, s: &State, l: &Layou
     fill_round(g, l.side_x, l.side_y, l.side_w, l.side_h, 0.0, g_side());
     fill_round(g, l.side_x + l.side_w - 1.0, l.side_y, 1.0, l.side_h, 0.0, g_line());
 
-    // 品牌：渐变方形 Logo + 名称 + 副标题
+    // 品牌：渐变方形 Logo + 名称 + 副标题（设计稿 `.logo` 带强调色投影）
     let b = l.side_brand();
     let (bx, by) = (b.left as f32, b.top as f32);
+    crate::render::elevate::elevate_accent(g, bx, by + 3.0, 34.0, 34.0, 10.0, 84);
     crate::render::gfx::fill_round_grad(g, bx, by, 34.0, 34.0, 10.0,
         crate::theme::g_accent(), crate::theme::g_accent2());
     draw_icon(g, hdc, Icon::Disc, bx + 17.0, by + 17.0, 19.0,
@@ -97,33 +111,62 @@ pub(crate) unsafe fn draw_sidebar(g: *mut c_void, hdc: HDC, s: &State, l: &Layou
     let ph = l.playlist_head_rect();
     let ph_hot = s.hover_btn == ids::PLAYLISTS_FOLD;
     let (px, py) = (ph.left as f32, ph.top as f32);
-    if ph_hot { fill_round(g, px, py, (ph.right - ph.left) as f32, (ph.bottom - ph.top) as f32, 6.0, g_hover_bg()); }
-    let pcy = py + (ph.bottom - ph.top) as f32 * 0.5;
+    let (pw, phh) = ((ph.right - ph.left) as f32, (ph.bottom - ph.top) as f32);
+    if ph_hot {
+        let fill = widgets::hover_fill(true);
+        if fill != 0 { fill_round(g, px, py, pw, phh, 6.0, fill); }
+    }
+    let pcy = py + phh * 0.5;
     // 设计稿 `.fold-head{padding:6px 12px;gap:6px}`：箭头 12 在 12..24，文字从 12+12+6 = 30 起
     draw_icon(g, hdc, if s.cfg.playlists_open { Icon::ChevronDown } else { Icon::ChevronRight },
               px + 12.0 + 6.0, pcy, 12.0, g_mute());
     label(hdc, "歌单列表", px + 30.0, pcy, 120.0, c_mute(), F_10, W_SEMI);
+    // 查看全部歌单（进入歌单总览）：折叠头右侧小箭头
+    let all_hot = s.hover_btn == ids::PLAYLISTS_ALL || s.hover_btn == ids::SIDEBAR_MORE;
+    if all_hot {
+        let fill = widgets::hover_fill(true);
+        if fill != 0 {
+            fill_round(g, ph.right as f32 - 54.0, py + 3.0, 24.0, 26.0, 6.0, fill);
+        }
+    }
+    draw_icon(g, hdc, Icon::ChevronRight, ph.right as f32 - 42.0, pcy, 12.0,
+              if all_hot { g_text() } else { g_mute() });
     // 新建歌单：折叠头右缘的小「＋」（否则没有歌单时无法创建）
     let plus_hot = s.hover_btn == ids::PL_NEW;
     if plus_hot {
-        fill_round(g, ph.right as f32 - 28.0, py + 3.0, 24.0, 26.0, 6.0, g_hover_bg());
+        let fill = widgets::hover_fill(true);
+        if fill != 0 {
+            fill_round(g, ph.right as f32 - 28.0, py + 3.0, 24.0, 26.0, 6.0, fill);
+        }
     }
     draw_icon(g, hdc, Icon::Plus, ph.right as f32 - 16.0, pcy, 13.0,
               if plus_hot { g_text() } else { g_mute() });
 
     if s.cfg.playlists_open {
         let cap = l.playlist_rows_capacity();
-        let n = s.cfg.playlists.len().min(cap);
-        if n == 0 {
+        let total = s.cfg.playlists.len();
+        let (shown, more) = fold_slots(total, cap);
+        if total == 0 {
             label(hdc, "还没有歌单", px + 22.0, ph.bottom as f32 + 18.0, 150.0, c_mute(), F_XS, W_REG);
         }
-        for i in 0..n {
+        for i in 0..shown {
             let r = l.playlist_row(i);
             let hover = s.hover_side_pl == Some(i);
             let pl = &s.cfg.playlists[i];
             let cnt = pl.tracks.len().to_string();
+            let active = matches!(s.view, View::Playlist(pi) | View::PlaylistAdd(pi) if pi == i);
             side_row(g, hdc, r, None, Some(crate::theme::playlist_tone(pl.tone)),
-                     &pl.name, &cnt, false, hover, false, F_SM, 15.0, F_10);
+                     &pl.name, &cnt, active, hover, false, F_SM, 15.0, F_10);
+        }
+        if more > 0 {
+            let r = l.playlist_row(shown);
+            let (x0, y0) = (r.left as f32, r.top as f32);
+            let (w0, h0) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+            let hot = s.hover_btn == ids::SIDEBAR_MORE;
+            let fill = widgets::hover_fill(hot);
+            if fill != 0 { fill_round(g, x0, y0, w0, h0, R_MD, fill); }
+            label(hdc, &format!("还有 {more} 个歌单…"), x0 + 12.0, y0 + h0 * 0.5,
+                  w0 - 24.0, c_mute(), F_XS, W_REG);
         }
     }
 
@@ -131,7 +174,12 @@ pub(crate) unsafe fn draw_sidebar(g: *mut c_void, hdc: HDC, s: &State, l: &Layou
     let fh = l.folder_head_rect_at(s.cfg.playlists_open, s.cfg.playlists.len());
     let fh_hot = s.hover_btn == ids::FOLDERS_FOLD;
     let (fx, fy) = (fh.left as f32, fh.top as f32);
-    if fh_hot { fill_round(g, fx, fy, (fh.right - fh.left) as f32, (fh.bottom - fh.top) as f32, 6.0, g_hover_bg()); }
+    if fh_hot {
+        let fill = widgets::hover_fill(true);
+        if fill != 0 {
+            fill_round(g, fx, fy, (fh.right - fh.left) as f32, (fh.bottom - fh.top) as f32, 6.0, fill);
+        }
+    }
     let fcy = fy + (fh.bottom - fh.top) as f32 * 0.5;
     draw_icon(g, hdc, if s.cfg.folders_open { Icon::ChevronDown } else { Icon::ChevronRight },
               fx + 12.0 + 6.0, fcy, 12.0, g_mute());
@@ -139,7 +187,9 @@ pub(crate) unsafe fn draw_sidebar(g: *mut c_void, hdc: HDC, s: &State, l: &Layou
 
     if s.cfg.folders_open {
         let cap = l.folder_rows_capacity_at(fh);
-        for (i, (dir, name, tracks)) in s.folder_groups().iter().take(cap).enumerate() {
+        let total = s.folder_groups().len();
+        let (shown, more) = fold_slots(total, cap);
+        for (i, (dir, name, tracks)) in s.folder_groups().iter().take(shown).enumerate() {
             let r = l.folder_row_at(fh, i);
             let active = s.folder_filter.as_deref() == Some(dir.as_str());
             let hover = s.hover_nav_folder == Some(i);
@@ -147,6 +197,12 @@ pub(crate) unsafe fn draw_sidebar(g: *mut c_void, hdc: HDC, s: &State, l: &Layou
             let count = tracks.len().to_string();
             side_row(g, hdc, r, Some(Icon::Folder), None, name, &count, active, hover, false,
                      F_SM, 15.0, F_10);
+        }
+        if more > 0 {
+            let r = l.folder_row_at(fh, shown);
+            label(hdc, &format!("还有 {more} 个文件夹…"), r.left as f32 + 40.0,
+                  (r.top + r.bottom) as f32 * 0.5, (r.right - r.left - 52) as f32,
+                  c_mute(), F_XS, W_REG);
         }
     }
 }
@@ -156,23 +212,45 @@ pub(crate) fn hit(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) {
         if rect_hit(&l.nav_rect(i), x, y) { h.nav = i as u8 + 1; }
     }
     let ph = l.playlist_head_rect();
-    if x >= ph.right as f32 - 30.0 && rect_hit(&ph, x, y) {
-        h.btn = ids::PL_NEW;
-    } else if rect_hit(&ph, x, y) {
-        h.btn = ids::PLAYLISTS_FOLD;
+    if rect_hit(&ph, x, y) {
+        let rel = x - ph.left as f32;
+        let w = (ph.right - ph.left) as f32;
+        if rel >= w - 30.0 {
+            h.btn = ids::PL_NEW;
+        } else if rel >= w - 58.0 {
+            h.btn = ids::PLAYLISTS_ALL;
+        } else {
+            h.btn = ids::PLAYLISTS_FOLD;
+        }
     }
     if s.cfg.playlists_open {
-        let n = s.cfg.playlists.len().min(l.playlist_rows_capacity());
-        for i in 0..n {
+        let (shown, more) = fold_slots(s.cfg.playlists.len(), l.playlist_rows_capacity());
+        for i in 0..shown {
             if rect_hit(&l.playlist_row(i), x, y) { h.pl_item = Some(i); }
         }
+        if more > 0 && rect_hit(&l.playlist_row(shown), x, y) { h.btn = ids::SIDEBAR_MORE; }
     }
     let fh = l.folder_head_rect_at(s.cfg.playlists_open, s.cfg.playlists.len());
     if rect_hit(&fh, x, y) { h.btn = ids::FOLDERS_FOLD; }
     if s.cfg.folders_open {
-        let n = s.folder_groups().len().min(l.folder_rows_capacity_at(fh));
-        for i in 0..n {
+        let (shown, _) = fold_slots(s.folder_groups().len(), l.folder_rows_capacity_at(fh));
+        for i in 0..shown {
             if rect_hit(&l.folder_row_at(fh, i), x, y) { h.nav_folder = Some(i); }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fold_slots;
+
+    #[test]
+    fn fold_slots_reserve_last_row_for_overflow_hint() {
+        assert_eq!(fold_slots(0, 6), (0, 0));
+        assert_eq!(fold_slots(5, 6), (5, 0));
+        assert_eq!(fold_slots(6, 6), (6, 0));
+        assert_eq!(fold_slots(7, 6), (5, 2));
+        assert_eq!(fold_slots(10, 6), (5, 5));
+        assert_eq!(fold_slots(3, 0), (0, 0));
     }
 }

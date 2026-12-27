@@ -1,15 +1,15 @@
-# measure.ps1 - RustPlayer memory / lifecycle baseline (states A-E)
-# Run in PowerShell 5.1+ from this project directory (the only target is RustPlayer):
+# measure.ps1 - GoudanMusic memory / lifecycle baseline (states A-E)
+# Run in PowerShell 5.1+ from this project directory:
 #   .\measure.ps1
-#   .\measure.ps1 -ProcessName RustPlayer -ExePath .\target\release\RustPlayer.exe
+#   .\measure.ps1 -ProcessName goudan-music -ExePath .\target\release\goudan-music.exe
 #
 # States:
 #   A just launched / B minimized 5s / C 1600x1000 / D 100x100 /
 #   E explicit COM + GDI resource release (press 'R' inside the app), process still alive.
 
 param(
-    [string]$ProcessName = 'RustPlayer',
-    [string]$ExePath = (Join-Path $PSScriptRoot 'target\release\RustPlayer.exe'),
+    [string]$ProcessName = 'goudan-music',
+    [string]$ExePath = (Join-Path $PSScriptRoot 'target\release\goudan-music.exe'),
     [string]$OutDir = (Join-Path $PSScriptRoot 'screenshots')
 )
 

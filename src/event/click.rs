@@ -44,6 +44,20 @@ let (x, y) = logical_xy(pt.x, pt.y);
     }
 }
 {
+    // 滚动条拖拽松手：结束状态、复位指针形状
+    let mut s = state.borrow_mut();
+    if s.scroll_drag.take().is_some() {
+        s.scroll_hover = false;
+        drop(s);
+        unsafe {
+            ReleaseCapture();
+            crate::window_proc::set_cursor_kind(0);
+            crate::render::invalidate_logical(ch, ptr::null(), 0);
+        }
+        return;
+    }
+}
+{
     // 队列拖拽松手：重排 + 清状态；原地松手等于单击，继续走下面的选中/双击逻辑
     let mut s = state.borrow_mut();
     if let Some(from) = s.queue_drag {
@@ -57,6 +71,7 @@ let (x, y) = logical_xy(pt.x, pt.y);
         drop(s);
         unsafe {
             ReleaseCapture();
+            crate::window_proc::set_cursor_kind(0);
             crate::render::invalidate_logical(ch, &l.queue_rect(), 0);
         }
         if moved {
@@ -66,12 +81,9 @@ let (x, y) = logical_xy(pt.x, pt.y);
 {
     let mut s = state.borrow_mut();
     if s.pressed_btn != 0 || s.pressed_row.is_some()
-        || s.pressed_nav != 0 || s.pressed_folder.is_some()
         || s.queue_pressed.is_some() {
         s.pressed_btn = 0;
         s.pressed_row = None;
-        s.pressed_nav = 0;
-        s.pressed_folder = None;
         s.queue_pressed = None;
         unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     }
@@ -104,7 +116,6 @@ if s.ctx.is_some() {
         }
         s.ctx = None;
         s.hover_ctx = None;
-        s.pressed_ctx = None;
         drop(s);
         unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
         return;
@@ -134,7 +145,6 @@ if s.ctx.is_some() {
     s.ctx = None;
     s.ctx_kind = Default::default();
     s.hover_ctx = None;
-    s.pressed_ctx = None;
     drop(s);
     unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
@@ -217,6 +227,9 @@ if s.immersive && (s.lyric_menu || h.btn == ids::LYRIC_MODE) {
         }
     } else if h.btn == ids::LYRIC_MODE {
         s.lyric_menu = !s.lyric_menu;
+        if s.lyric_menu {
+            s.anim_pop_at = crate::anim::now_ms();
+        }
     } else if h.btn != ids::LYRIC_MENU_INSIDE {
         // 点菜单外的任意位置：只收起菜单，不穿透触发底层控件
         s.lyric_menu = false;
@@ -341,7 +354,7 @@ if h.btn == ids::SETTINGS_BTN {
     s.clear_search();
     s.queue_open = false;
     s.set_view(View::Settings);
-    s.scroll_list = 0.0; s.scroll_list_t = 0.0;
+    s.scroll_list = 0.0;
     drop(s);
     unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
@@ -368,9 +381,13 @@ if h.btn == ids::NAV_FORWARD {
     return;
 }
 if (ids::SET_PAGE_BASE..=ids::SET_PAGE_BASE + 4).contains(&h.btn) {
-    s.settings_page = h.btn - ids::SET_PAGE_BASE;
+    let page = h.btn - ids::SET_PAGE_BASE;
+    if s.settings_page != page {
+        s.settings_page = page;
+        // 设置分页切换：内容区上移 + 淡入过渡从此刻起算
+        s.anim_page_at = crate::anim::now_ms();
+    }
     s.scroll_list = 0.0;
-    s.scroll_list_t = 0.0;
     drop(s);
     unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
@@ -379,7 +396,6 @@ if (ids::GRID_FILTER_BASE..ids::GRID_FILTER_BASE + 3).contains(&h.btn) {
     s.grid_filter = h.btn - ids::GRID_FILTER_BASE;
     s.rebuild_grid_filter();
     s.scroll_list = 0.0;
-    s.scroll_list_t = 0.0;
     drop(s);
     unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
@@ -391,7 +407,6 @@ for (id, artists, grid) in [
     if h.btn == id {
         if artists { s.artist_grid = grid; } else { s.album_grid = grid; }
         s.scroll_list = 0.0;
-        s.scroll_list_t = 0.0;
         drop(s);
         unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
         return;
@@ -400,6 +415,14 @@ for (id, artists, grid) in [
 if h.btn == ids::PLAYLISTS_FOLD {
     s.cfg.playlists_open = !s.cfg.playlists_open;
     s.cfg.save();
+    drop(s);
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
+    return;
+}
+if h.btn == ids::PLAYLISTS_ALL || h.btn == ids::SIDEBAR_MORE {
+    // 侧栏「全部歌单」入口与溢出行：进入歌单总览
+    if !s.search_query.is_empty() { s.clear_search(); }
+    s.set_view(View::Playlists);
     drop(s);
     unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
@@ -489,7 +512,6 @@ if (ids::SET_DENSITY_BASE..=ids::SET_DENSITY_BASE + 2).contains(&h.btn) {
     crate::layout::set_density(d);
     s.rebuild_rows();
     s.scroll_list = 0.0;
-    s.scroll_list_t = 0.0;
     drop(s);
     unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
@@ -612,31 +634,6 @@ if h.btn == ids::SET_REPLAY {
     unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
-// 首页 Hero：暂停 / 播放；没有当前曲目时从第一首开始
-if h.btn == ids::HERO_PLAY {
-    if s.current.is_none() {
-        let first = s.order.first().copied();
-        drop(s);
-        if let Some(ti) = first {
-            play_at(state, audio, ti);
-            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
-        }
-        return;
-    }
-    drop(s);
-    toggle_play(state, audio);
-    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
-    return;
-}
-// 首页 Hero：查看当前曲目所在专辑
-if h.btn == ids::HERO_ALBUM {
-    if let Some(ai) = s.album_of_current() {
-        s.set_view(View::Album(ai));
-    }
-    drop(s);
-    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
-    return;
-}
 // 详情页「加入歌单」：在弹出的歌单选择菜单里点一个
 if h.btn == ids::DETAIL_ADD_PL {
     if s.cfg.playlists.is_empty() {
@@ -651,6 +648,7 @@ if h.btn == ids::DETAIL_ADD_PL {
         s.ctx = Some((0, r.left as f32, (r.bottom + 6) as f32));
         s.ctx_kind = crate::state::CtxKind::AddToPlaylist;
         s.hover_ctx = None;
+        s.anim_pop_at = crate::anim::now_ms();
     }
     drop(s);
     unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
@@ -664,6 +662,7 @@ if (ids::WIN_MIN..=ids::WIN_CLOSE).contains(&h.btn) {
         s.close_ask = true;
         s.close_remember = false;
         s.hover_btn = 0;
+        s.anim_pop_at = crate::anim::now_ms();
         drop(s);
         unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
         return;
@@ -816,7 +815,6 @@ else if (ids::PL_NEW..=ids::PL_BACK).contains(&h.btn) {
             let pi = s.new_playlist();
             s.set_view(View::Playlist(pi));
             s.scroll_list = 0.0;
-            s.scroll_list_t = 0.0;
         }
         ids::PL_PLAY_ALL => {
             let first = if let View::Playlist(pi) = s.view {
@@ -838,7 +836,6 @@ else if (ids::PL_NEW..=ids::PL_BACK).contains(&h.btn) {
             if let View::Playlist(pi) = s.view {
                 s.set_view(View::PlaylistAdd(pi));
                 s.scroll_list = 0.0;
-                s.scroll_list_t = 0.0;
             }
         }
         ids::PL_RENAME => {
@@ -870,6 +867,7 @@ else if (ids::PL_NEW..=ids::PL_BACK).contains(&h.btn) {
             if let Some(pi) = s.hover_pl {
                 s.pl_delete_ask = Some(pi);
                 s.hover_btn = 0;
+                s.anim_pop_at = crate::anim::now_ms();
             }
             drop(s);
             unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
@@ -884,7 +882,6 @@ else if (ids::PL_NEW..=ids::PL_BACK).contains(&h.btn) {
             if matches!(s.view, View::Playlist(_) | View::PlaylistAdd(_)) {
                 s.set_view(View::Playlists);
                 s.scroll_list = 0.0;
-                s.scroll_list_t = 0.0;
             }
         }
         _ => {}
@@ -932,7 +929,6 @@ else if h.btn == ids::PLAY {
         s.anim_pop_at = crate::anim::now_ms();
     }
     s.queue_scroll = 0.0;
-    s.queue_scroll_t = 0.0;
     redraw_main = true; redraw_bar = true;
 } else if h.btn == ids::QUEUE_CLEAR_POPUP || h.btn == ids::QUEUE_CLEAR_PAGE {
     // 清空队列：弹窗与独立页同一个动作
@@ -958,7 +954,6 @@ else if h.btn == ids::PLAY {
     s.cfg.play_mode = s.play_mode.as_str().to_string();
     s.cfg.save_soon();
     s.queue_scroll = 0.0;
-    s.queue_scroll_t = 0.0;
     redraw_main = true; redraw_bar = true; redraw_side = true;
 } else if h.btn == ids::VOL_BTN {
     // 喇叭键：静音 / 恢复，滑轨本身常驻可拖
@@ -1009,7 +1004,6 @@ else if h.btn == ids::PLAY {
         if s.view == View::Playlists {
             s.set_view(View::Playlist(ri));
             s.scroll_list = 0.0;
-            s.scroll_list_t = 0.0;
             redraw_main = true;
             redraw_side = true;
         } else if let View::PlaylistAdd(pi) = s.view {

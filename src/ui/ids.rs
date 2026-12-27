@@ -38,6 +38,10 @@ pub(crate) const SETTINGS_BTN: u8 = 15;
 pub(crate) const PLAY_ALL: u8 = 27;
 pub(crate) const ADD_FOLDER: u8 = 20;
 pub(crate) const PLAYLISTS_FOLD: u8 = 74;
+/// 侧栏歌单折叠头右侧：查看全部歌单（进入歌单总览）
+pub(crate) const PLAYLISTS_ALL: u8 = 166;
+/// 侧栏歌单列表溢出时的「还有 N 个…」行（同样进入歌单总览）
+pub(crate) const SIDEBAR_MORE: u8 = 167;
 pub(crate) const LOCATE: u8 = 29;
 pub(crate) const FOLDERS_FOLD: u8 = 28;
 pub(crate) const ALBUM_PLAY_ALL: u8 = 4;
@@ -51,10 +55,6 @@ pub(crate) const ALBUM_GRID: u8 = 82;
 pub(crate) const ALBUM_LIST: u8 = 83;
 /// 队列页保存为歌单
 pub(crate) const QUEUE_SAVE: u8 = 86;
-/// 首页 Hero：「暂停 / 播放」
-pub(crate) const HERO_PLAY: u8 = 88;
-/// 首页 Hero：「查看专辑」
-pub(crate) const HERO_ALBUM: u8 = 89;
 /// 详情页（歌手 / 专辑）「整组加入歌单」
 pub(crate) const DETAIL_ADD_PL: u8 = 107;
 /// 详情页（歌手 / 专辑）「随机播放全部」
@@ -157,7 +157,7 @@ pub(crate) const CONFIRM_OUTSIDE: u8 = 73;
 
 /// 按钮所属的悬停面板。悬停淡入只应重绘实际拥有旧/新按钮的面板。
 pub(crate) fn hover_panel(id: u8) -> u8 {
-    use crate::ticker::{DIRTY_BAR, DIRTY_IMM, DIRTY_MAIN, DIRTY_TITLE};
+    use crate::ticker::{DIRTY_BAR, DIRTY_IMM, DIRTY_MAIN, DIRTY_SIDE, DIRTY_TITLE};
     if id == 0 { return 0; }
     if matches!(id, THEME | WIN_MIN | WIN_MAX | WIN_CLOSE | CAPTION
         | SEARCH_FIELD | SEARCH_CLEAR | SETTINGS_BTN | NAV_BACK | NAV_FORWARD) {
@@ -169,6 +169,9 @@ pub(crate) fn hover_panel(id: u8) -> u8 {
         | LYRIC_MENU_INSIDE)
         || (LYRIC_OPT_BASE..=LYRIC_OPT_BASE + 2).contains(&id) {
         DIRTY_IMM
+    } else if matches!(id, PLAYLISTS_FOLD | FOLDERS_FOLD | PL_NEW
+        | PLAYLISTS_ALL | SIDEBAR_MORE) {
+        DIRTY_SIDE
     } else {
         DIRTY_MAIN
     }
@@ -180,10 +183,12 @@ mod tests {
 
     #[test]
     fn hover_panels_are_partitioned_by_owner() {
-        use crate::ticker::{DIRTY_BAR, DIRTY_MAIN, DIRTY_TITLE};
+        use crate::ticker::{DIRTY_BAR, DIRTY_MAIN, DIRTY_SIDE, DIRTY_TITLE};
         assert_eq!(hover_panel(THEME), DIRTY_TITLE);
         assert_eq!(hover_panel(PLAY), DIRTY_BAR);
         assert_eq!(hover_panel(PLAY_ALL), DIRTY_MAIN);
+        assert_eq!(hover_panel(PLAYLISTS_ALL), DIRTY_SIDE);
+        assert_eq!(hover_panel(PLAYLISTS_FOLD), DIRTY_SIDE);
         assert_eq!(hover_panel(0), 0);
     }
 }

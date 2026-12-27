@@ -198,10 +198,10 @@ impl State {
         loop {
             match rx.try_recv() {
                 Ok(done) => {
-                    if done.gen != self.cache.cover_gen { continue; }
                     self.cache.pending.remove(&(done.album, done.px));
+                    if done.skipped || done.gen != self.cache.cover_gen { continue; }
                     if done.pix.is_empty() {
-                        // 记一笔，坏文件不要每帧重试
+                        // 记一笔，坏文件不要每帧重试；滚出视野后会自动清掉、再回来可重试
                         self.cache.failed.insert((done.album, done.px));
                         continue;
                     }
@@ -223,15 +223,13 @@ impl State {
             }
         }
 
-        // 1) 主角封面：want 之外立刻释放
+        // 1) 主角封面：want 之外立刻释放；不再需要的失败记录也清掉（滚回来自动重试）
         let stale: Vec<u64> = self.cache.covers.keys().copied()
             .filter(|k| !self.cache.want.contains(k)).collect();
         for k in stale {
             if let Some(mut c) = self.cache.covers.remove(&k) { unsafe { c.dispose(); } }
         }
-        // 滚动未停时不派新活：解码会和 UI 抢 CPU，滚动优先于填充。
-        if (self.scroll_list - self.scroll_list_t).abs() > 0.5 { return; }
-
+        self.cache.failed.retain(|(k, _)| self.cache.want.contains(k));
         // 2) 派活：只派主角封面
         let mut hero_busy = self.cache.pending.len();
         for i in 0..self.cache.want.len() {

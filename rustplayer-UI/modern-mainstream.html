@@ -32,6 +32,7 @@
   --hover:rgba(255,255,255,.078); --active:rgba(255,255,255,.129);
   --line:rgba(255,255,255,.094); --line-2:rgba(255,255,255,.173);
   --t1:#F6F7FB; --t2:#B8BECE; --t3:#858DA1;
+  --cover-empty:#2A2F3B;
   --shadow:0 18px 50px rgba(0,0,0,.45);
   --stage:#07080B;
 }
@@ -40,6 +41,7 @@
   --hover:rgba(20,22,32,.059); --active:rgba(20,22,32,.106);
   --line:rgba(20,22,32,.094); --line-2:rgba(20,22,32,.173);
   --t1:#14161D; --t2:#4E5466; --t3:#60687C;
+  --cover-empty:#D8DDE5;
   --shadow:0 16px 44px rgba(30,34,50,.14);
   --stage:#E9EBF2;
 }
@@ -153,40 +155,16 @@ body{
 .scroller::-webkit-scrollbar-thumb{background:var(--line-2);border-radius:4px}
 .view-page{display:none}
 .view-page.on{display:block}
-.hello{font-size:23px;font-weight:700}
-.hello span{color:var(--t3);font-weight:400;font-size:14px;margin-left:10px}
-.sectionhead{display:flex;align-items:baseline;justify-content:space-between;margin:30px 0 14px}
-.sectionhead h2{font-size:17px;font-weight:700}
-.sectionhead a{font-size:11px;color:var(--t3);cursor:pointer}
-.sectionhead a:hover{color:var(--t1)}
-
-/* Hero */
-.hero{
-  position:relative;height:184px;border-radius:14px;overflow:hidden;margin-top:20px;
-  background:linear-gradient(110deg,#5B3FD6 0%,#7C5CFF 38%,#3EC8C4 130%);
-  display:flex;align-items:center;padding:0 30px;gap:20px;
-}
-.hero-txt{position:relative;z-index:2;color:#fff;flex:1;min-width:0}
-.hero-txt .tag{
-  display:inline-flex;align-items:center;gap:6px;font-size:10px;font-weight:600;
-  background:rgba(255,255,255,.18);padding:4px 10px;border-radius:99px;margin-bottom:12px;height:22px;
-}
-.hero-txt h3{font-size:25px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hero-txt p{font-size:12px;opacity:.82;margin-top:6px}
-.hero-txt .row{margin-top:16px;display:flex;gap:10px}
+/* 首页与列表页同构：标题 + 表头 + 歌曲列表（无问候语 / Hero 栏） */
+.view-title{font-size:23px;font-weight:700}
+.view-title span{color:var(--t3);font-weight:400;font-size:14px;margin-left:10px}
 .btn{
   height:34px;padding:0 16px;border-radius:99px;border:0;cursor:pointer;
   background:#fff;color:#1B1230;font:inherit;font-size:12px;font-weight:700;
   display:inline-flex;align-items:center;gap:7px;
 }
 .btn.ghost{background:rgba(255,255,255,.15);color:#fff;border:1px solid rgba(255,255,255,.33)}
-.tag .ic{width:12px;height:12px}
 .btn .ic{width:14px;height:14px}
-.hero-cover{
-  position:relative;z-index:2;width:132px;height:132px;border-radius:10px;flex:none;
-  background:linear-gradient(145deg,#E0794E,#742A18);
-  transform:rotate(4deg);box-shadow:0 16px 36px rgba(0,0,0,.28);
-}
 
 /* 歌曲表 */
 .table{width:100%}
@@ -226,7 +204,7 @@ body{
 .sg-row{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:8px}
 .sg-card{display:flex;align-items:center;gap:10px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:linear-gradient(180deg,var(--panel),var(--panel-2));cursor:pointer;text-align:left}
 .sg-card:hover{border-color:var(--accent);box-shadow:0 6px 18px rgba(0,0,0,.18)}
-.sg-card .av{width:34px;height:34px;border-radius:50%;flex:none;background:linear-gradient(135deg,var(--accent),var(--accent-2))}
+.sg-card .av{width:34px;height:34px;border-radius:50%;flex:none;background:var(--cover-empty)}
 .sg-card b{font-size:13px;font-weight:600;color:var(--t1);display:block}
 .sg-card span{font-size:11px;color:var(--t3);display:block;margin-top:2px}
 mark{color:var(--accent);background:transparent}
@@ -251,7 +229,8 @@ mark{color:var(--accent);background:transparent}
 .artist-card:hover,.album-card:hover{background:var(--hover)}
 .artist-card .ava{
   width:100%;aspect-ratio:1;border-radius:50%;margin-bottom:12px;position:relative;
-  display:grid;place-items:center;color:rgba(255,255,255,.92);font-size:34px;font-weight:700;
+  background:var(--cover-empty);
+  display:grid;place-items:center;color:var(--t2);font-size:34px;font-weight:700;
 }
 .artist-card .nm{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .artist-card .ct{font-size:11px;color:var(--t3);margin-top:4px}
@@ -272,7 +251,7 @@ mark{color:var(--accent);background:transparent}
   border-radius:8px;cursor:pointer;transition:background .12s;
 }
 .list-item:hover{background:var(--hover)}
-.list-item .thumb{width:44px;height:44px;border-radius:7px;flex:none;position:relative;overflow:hidden;display:grid;place-items:center;color:rgba(255,255,255,.92);font-size:18px;font-weight:700}
+.list-item .thumb{width:44px;height:44px;border-radius:7px;flex:none;position:relative;overflow:hidden;display:grid;place-items:center;color:var(--t2);font-size:18px;font-weight:700}
 .list-item .thumb.round{border-radius:50%}
 .list-item .thumb .ov{
   position:absolute;inset:0;display:grid;place-items:center;background:rgba(0,0,0,.42);
@@ -291,7 +270,7 @@ mark{color:var(--accent);background:transparent}
   height:208px;border-radius:16px;overflow:hidden;padding:26px;margin-bottom:28px;
 }
 .detail-hero::after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,rgba(0,0,0,.55),rgba(0,0,0,.05))}
-.detail-cover{position:relative;z-index:2;width:176px;height:176px;border-radius:12px;flex:none;display:grid;place-items:center;color:#fff;font-size:48px;font-weight:700}
+.detail-cover{position:relative;z-index:2;width:176px;height:176px;border-radius:12px;flex:none;display:grid;place-items:center;background:var(--cover-empty);color:var(--t2);font-size:48px;font-weight:700}
 .detail-cover.round{border-radius:50%}
 .detail-info{position:relative;z-index:2;color:#fff;min-width:0;flex:1;padding-bottom:6px}
 .detail-info .kind{font-size:10px;font-weight:700;opacity:.85}
@@ -366,7 +345,7 @@ mark{color:var(--accent);background:transparent}
   background:var(--panel);border-top:1px solid var(--line);z-index:5;
 }
 .bar-left{display:flex;align-items:center;gap:14px;min-width:0}
-.bar-cover{width:60px;height:60px;border-radius:8px;flex:none;cursor:pointer;background:linear-gradient(145deg,#E0794E,#742A18)}
+.bar-cover{width:60px;height:60px;border-radius:8px;flex:none;cursor:pointer;background:var(--cover-empty)}
 .bar-info{min-width:0;flex:1}
 .bar-info b{font-size:13px;font-weight:600;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bar-info span{font-size:11px;color:var(--t3);display:block;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -452,7 +431,7 @@ mark{color:var(--accent);background:transparent}
 .imm-opt.on::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent)}
 :root[data-theme="light"] .imm-close,:root[data-theme="light"] .imm-mode{color:var(--t2);border-color:rgba(20,22,32,.15);background:rgba(20,22,32,.05)}
 .imm-l{position:relative;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:20px;padding:30px}
-.imm-l .art{width:min(240px,54%);aspect-ratio:1;border-radius:14px;background:linear-gradient(145deg,#E0794E,#742A18);flex:none}
+.imm-l .art{width:min(240px,54%);aspect-ratio:1;border-radius:14px;background:var(--cover-empty);flex:none}
 .imm-l h2{font-size:21px;color:#fff;max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :root[data-theme="light"] .imm-l h2{color:var(--t1)}
 .imm-l p{font-size:12px;color:rgba(255,255,255,.65);margin-top:-12px}
@@ -708,23 +687,10 @@ mark{color:var(--accent);background:transparent}
 
     <div class="scroller" id="scroller">
 
-      <!-- 首页 -->
+      <!-- 首页：直接展示全部歌曲列表 -->
       <div class="view-page on" data-view="home">
-        <div class="hello">晚上好，Han <span id="helloMeta">为你准备了 12 首歌</span></div>
-        <div class="hero">
-          <div class="hero-txt">
-            <span class="tag"><svg class="ic fill"><use href="#i-play"/></svg>继续收听</span>
-            <h3 id="heroTitle">Alone Again (Explicit)</h3>
-            <p id="heroSub">The Weeknd · After Hours (Deluxe)</p>
-            <div class="row">
-              <button class="btn" id="heroPlay"><svg class="ic fill"><use href="#i-pause"/></svg><span>暂停</span></button>
-              <button class="btn ghost"><svg class="ic"><use href="#i-disc"/></svg>查看专辑</button>
-            </div>
-          </div>
-          <div class="hero-cover" id="heroCover"></div>
-        </div>
-        <div class="sectionhead"><h2>全部歌曲</h2><a id="homeCount">12 首</a></div>
-        <div class="table">
+        <div class="view-title">全部歌曲 <span id="homeMeta">12 首</span></div>
+        <div class="table" style="margin-top:16px">
           <div class="thead"><div class="c">#</div><div>歌曲</div><div>歌手</div><div>专辑</div><div class="r">时长</div></div>
           <div id="homeRows"></div>
         </div>
@@ -1178,7 +1144,7 @@ function trackRows(list,{remove=false}={}){
     const s=songs[ti], c=i===cur;
     return `<div class="trow${c?' cur':''}" data-song="${ti}">
       <div class="num">${c?'<span class="eq"><i></i><i></i><i></i></span>':String(i+1).padStart(2,'0')}</div>
-      <div class="name"><span class="mini-cover" style="background:${GRADS[ti%8]}"></span><b>${s[0]}</b></div>
+      <div class="name"><span class="mini-cover" style="background:var(--cover-empty)"></span><b>${s[0]}</b></div>
       <div class="cell">${s[1]||'—'}</div><div class="cell">${s[2]||'—'}</div>
       <div class="time">${fmt(s[3])}</div>
       ${remove?'<div class="rm"><svg class="ic"><use href="#i-close"/></svg></div>':''}
@@ -1186,29 +1152,25 @@ function trackRows(list,{remove=false}={}){
   }).join('');
 }
 function renderHome(){
-  document.getElementById('homeCount').textContent=songs.length+' 首';
-  document.getElementById('helloMeta').textContent=`为你准备了 ${songs.length} 首歌`;
+  document.getElementById('homeMeta').textContent=songs.length+' 首';
   document.getElementById('homeRows').innerHTML=trackRows(songs.map((_,i)=>i));
-  const s=songs[cur]; document.getElementById('heroTitle').textContent=s[0];
-  document.getElementById('heroSub').textContent=(s[1]||'未知歌手')+(s[2]?' · '+s[2]:'');
-  document.getElementById('heroCover').style.background=GRADS[cur%8];
 }
 function renderArtists(){
   document.getElementById('artistCountMeta').textContent=artists.length+' 位';
   document.getElementById('artistGrid').innerHTML=artists.map((a,i)=>`<div class="artist-card" data-artist="${i}">
-    <div class="ava" style="background:${GRADS[i%8]}"><span>${a[0][0]}</span><span class="play-badge"><svg class="ic fill"><use href="#i-play"/></svg></span></div>
+    <div class="ava" style="background:var(--cover-empty)"><span>${a[0][0]}</span><span class="play-badge"><svg class="ic fill"><use href="#i-play"/></svg></span></div>
     <div class="nm">${a[0]}</div><div class="ct">${a[1]} 首 · ${span(a[2])}</div></div>`).join('');
   document.getElementById('artistList').innerHTML=artists.map((a,i)=>`<div class="list-item" data-artist="${i}">
-    <div class="thumb round" style="background:${GRADS[i%8]}">${a[0][0]}<span class="ov"><svg class="ic fill"><use href="#i-play"/></svg></span></div>
+    <div class="thumb round" style="background:var(--cover-empty)">${a[0][0]}<span class="ov"><svg class="ic fill"><use href="#i-play"/></svg></span></div>
     <div class="meta"><b>${a[0]}</b><span>${a[1]} 首 · ${span(a[2])}</span></div><span class="count">${String(i+1).padStart(2,'0')}</span></div>`).join('');
 }
 function renderAlbums(){
   document.getElementById('albumCountMeta').textContent=albums.length+' 张';
   document.getElementById('albumGrid').innerHTML=albums.map((a,i)=>`<div class="album-card" data-album="${i}">
-    <div class="art" style="background:${GRADS[(i+2)%8]}"><span class="play-badge"><svg class="ic fill"><use href="#i-play"/></svg></span></div>
+    <div class="art" style="background:var(--cover-empty)"><span class="play-badge"><svg class="ic fill"><use href="#i-play"/></svg></span></div>
     <div class="nm">${a[0]}</div><div class="sb">${a[1]}</div></div>`).join('');
   document.getElementById('albumList').innerHTML=albums.map((a,i)=>`<div class="list-item" data-album="${i}">
-    <div class="thumb" style="background:${GRADS[(i+2)%8]}"><span class="ov"><svg class="ic fill"><use href="#i-play"/></svg></span></div>
+    <div class="thumb" style="background:var(--cover-empty)"><span class="ov"><svg class="ic fill"><use href="#i-play"/></svg></span></div>
     <div class="meta"><b>${a[0]}</b><span>${a[1]}</span></div><span class="count">${String(i+1).padStart(2,'0')}</span></div>`).join('');
 }
 function renderSidePlaylists(){
@@ -1240,13 +1202,13 @@ function renderQueue(){
     list.map((ti,i)=>{const s=songs[ti],c=i===cur;return `<div class="queue-row${c?' cur':''}">
       <div class="drag"><svg class="ic fill"><use href="#i-drag"/></svg></div>
       <div class="num">${c?'<svg class="ic"><use href="#i-wave"/></svg>':String(i+1).padStart(2,'0')}</div>
-      <div class="thumb" style="background:${GRADS[ti%8]}"></div>
+      <div class="thumb" style="background:var(--cover-empty)"></div>
       <div class="info"><b>${s[0]}</b><span>${s[1]||'未知歌手'}</span></div>
       <div class="cell">${s[2]||'—'}</div><div class="time">${fmt(s[3])}</div>
       <div class="rm"><svg class="ic"><use href="#i-close"/></svg></div></div>`}).join('');
   document.getElementById('qpCount').textContent=list.length+' 首';
   document.getElementById('qpList').innerHTML=list.map((ti,i)=>{const s=songs[ti],c=i===cur;return `<div class="qp-item${c?' cur':''}">
-    <div class="thumb" style="background:${GRADS[ti%8]}"></div>
+    <div class="thumb" style="background:var(--cover-empty)"></div>
     <div class="meta"><b>${s[0]}</b><span>${s[1]||'未知歌手'}</span></div>
     <span class="t">${fmt(s[3])}</span>
     <span class="rm"><svg class="ic"><use href="#i-close"/></svg></span></div>`}).join('');
@@ -1255,12 +1217,11 @@ function renderPlaybar(){
   const s=songs[cur];
   document.getElementById('barTitle').textContent=s[0];
   document.getElementById('barSub').textContent=(s[1]||'未知歌手')+(s[2]?' · '+s[2]:'');
-  document.getElementById('barCover').style.background=GRADS[cur%8];
+  document.getElementById('barCover').style.background='var(--cover-empty)';
   document.getElementById('immTitle').textContent=s[0];
   document.getElementById('immSub').textContent=(s[1]||'未知歌手')+(s[2]?' · '+s[2]:'');
-  document.getElementById('immArt').style.background=GRADS[cur%8];
+  document.getElementById('immArt').style.background='var(--cover-empty)';
   document.getElementById('timeDur').textContent=fmt(s[3]);
-  document.getElementById('heroPlay').innerHTML=`<svg class="ic fill"><use href="${playing?'#i-pause':'#i-play'}"/></svg><span>${playing?'暂停':'播放'}</span>`;
   document.getElementById('playBtn').innerHTML=`<svg class="ic fill"><use href="${playing?'#i-pause':'#i-play'}"/></svg>`;
   document.getElementById('immPlay').innerHTML=`<svg class="ic fill"><use href="${playing?'#i-pause':'#i-play'}"/></svg>`;
 }
@@ -1271,7 +1232,7 @@ function setView(name, navKey){
 }
 function openArtist(i){
   const a=artists[i];
-  document.getElementById('artistDetailCover').style.background=GRADS[i%8];
+  document.getElementById('artistDetailCover').style.background='var(--cover-empty)';
   document.getElementById('artistDetailCover').textContent=a[0][0];
   document.getElementById('artistDetailName').textContent=a[0];
   document.getElementById('artistDetailStat').textContent=`${a[1]} 首 · ${span(a[2])} · 本地音乐`;
@@ -1281,7 +1242,7 @@ function openArtist(i){
 }
 function openAlbum(i){
   const a=albums[i];
-  document.getElementById('albumDetailCover').style.background=GRADS[(i+2)%8];
+  document.getElementById('albumDetailCover').style.background='var(--cover-empty)';
   document.getElementById('albumDetailName').textContent=a[0];
   document.getElementById('albumDetailStat').textContent=`${a[1]} · 本地音乐`;
   document.getElementById('albumHero').style.background=GRADS[(i+2)%8];
@@ -1389,7 +1350,6 @@ document.getElementById('searchAlbums').onclick=e=>{ const el=e.target.closest('
 // 播放栏
 function togglePlay(){ playing=!playing; renderPlaybar(); }
 document.getElementById('playBtn').onclick=togglePlay;
-document.getElementById('heroPlay').onclick=togglePlay;
 document.getElementById('immPlay').onclick=togglePlay;
 const modeIcons=['#i-repeat','#i-shuffle','#i-repeatone'];
 let modeIdx=0;

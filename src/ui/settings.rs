@@ -14,7 +14,7 @@ use crate::render::gfx::{
 use crate::state::{State, View};
 use crate::theme::scale::*;
 use crate::theme::{
-    c_mute, c_text, c_text2, g_accent, g_accent2, g_bg, g_hover_bg, g_line, g_line2,
+    c_mute, c_text, c_text2, g_accent, g_accent2, g_bg, g_line, g_line2,
     g_on_accent, g_panel, g_panel2, g_sel_bg, g_side, g_text, g_text2, ga, th,
     g_mute,
 };
@@ -81,11 +81,10 @@ const LOOK_DETAIL: [(u8, &str, &str); 2] = [
     (ids::SET_SHOW_COVERS, "显示专辑封面", "在列表、播放栏与沉浸页显示封面图"),
     (ids::SET_ROUNDED, "窗口圆角", "Windows 11 下使用系统圆角边框"),
 ];
-const PLAY_BEHAVIOR: [(u8, &str, &str); 4] = [
+const PLAY_BEHAVIOR: [(u8, &str, &str); 3] = [
     (ids::SET_RESUME_POS, "恢复上次播放位置", "重新打开曲目时从上次的位置继续"),
     (ids::SET_AUTO_NEXT, "自动播放下一首", "当前曲目结束后自动接续播放"),
     (ids::SET_REMEMBER_MODE, "记住播放模式", "重启后保留上次使用的播放模式"),
-    (ids::SET_REPLAY, "音量归一化", "依据 ReplayGain 标签统一响度，只衰减不放大"),
 ];
 
 fn look_detail_y(y0: f32) -> f32 { look_accent_y(y0) + 110.0 + 18.0 }
@@ -120,7 +119,7 @@ fn settings_accent_btn(l: &Layout, y0: f32, i: usize) -> RECT {
     rect(cx - 15.0, cy - 15.0, 30.0, 30.0)
 }
 
-fn play_behavior_h() -> f32 { 40.0 + 56.0 * 4.0 + 16.0 }
+fn play_behavior_h() -> f32 { 40.0 + 56.0 * PLAY_BEHAVIOR.len() as f32 + 16.0 }
 fn play_mode_y(y0: f32) -> f32 { y0 + HEAD_H + play_behavior_h() + 18.0 }
 fn play_fade_y(y0: f32) -> f32 { play_mode_y(y0) + 120.0 + 18.0 }
 fn play_close_y(y0: f32) -> f32 { play_fade_y(y0) + 120.0 + 18.0 }
@@ -205,11 +204,18 @@ fn content_bottom(s: &State, l: &Layout) -> f32 {
     }
 }
 
+/// 设置页滚动内容总高度（含底部留白），滚动条与滚动上限共用同一份。
+pub(crate) fn content_height(s: &State, l: &Layout) -> f32 {
+    let v = l.settings_view();
+    let view_h = (v.bottom - v.top) as f32;
+    (content_bottom(s, l) + 32.0 - v.top as f32).max(view_h)
+}
+
 /// 设置页滚动上限（滚轮 / 绘制共用）。
 pub(crate) fn max_scroll(s: &State, l: &Layout) -> f32 {
     let v = l.settings_view();
     let view_h = (v.bottom - v.top) as f32;
-    (content_bottom(s, l) + 32.0 - v.top as f32 - view_h).max(0.0)
+    (content_height(s, l) - view_h).max(0.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -230,14 +236,17 @@ pub(crate) unsafe fn draw_settings(g: *mut c_void, hdc: HDC, s: &State, l: &Layo
         let hot = s.hover_nav == i as u8 + 1;
         let cy = (r.top + r.bottom) as f32 * 0.5;
         if active || hot {
-            fill_round(g, r.left as f32, r.top as f32, (r.right - r.left) as f32,
-                       (r.bottom - r.top) as f32, 9.0, if active { g_sel_bg() } else { g_hover_bg() });
+            let fill = if active { g_sel_bg() } else { widgets::hover_fill(true) };
+            if fill != 0 {
+                fill_round(g, r.left as f32, r.top as f32, (r.right - r.left) as f32,
+                           (r.bottom - r.top) as f32, 9.0, fill);
+            }
         }
         if active {
             fill_round(g, r.left as f32 + 2.0, cy - 8.0, 3.0, 16.0, 1.5, g_accent());
         }
         draw_icon(g, hdc, *icon, r.left as f32 + 12.0 + 8.5, cy, 17.0,
-                  if active { g_accent() } else { g_mute() });
+                  if active { crate::theme::g_accent_text() } else { g_mute() });
         label(hdc, title, r.left as f32 + 41.0, cy, 120.0,
               if active { c_text() } else { c_text2() }, F_MD,
               if active { W_SEMI } else { W_REG });
@@ -246,12 +255,15 @@ pub(crate) unsafe fn draw_settings(g: *mut c_void, hdc: HDC, s: &State, l: &Layo
     // 右上关闭：圆形按钮 `border:1px line-2; background:panel`，图标 16
     let cb = l.settings_close_btn();
     let hot = s.hover_btn == ids::SET_CLOSE;
+    let press = s.pressed_btn == ids::SET_CLOSE;
     let (cx0, cy0) = (cb.left as f32, cb.top as f32);
     let (cw0, ch0) = ((cb.right - cb.left) as f32, (cb.bottom - cb.top) as f32);
-    fill_round(g, cx0, cy0, cw0, ch0, cw0 * 0.5, if hot { g_hover_bg() } else { g_panel() });
+    fill_round(g, cx0, cy0, cw0, ch0, cw0 * 0.5, g_panel());
+    let close_ov = widgets::press_fill(hot, press);
+    if close_ov != 0 { fill_round(g, cx0, cy0, cw0, ch0, cw0 * 0.5, close_ov); }
     crate::ui::widgets::stroke_round(g, cx0, cy0, cw0, ch0, cw0 * 0.5, g_line2());
     draw_icon(g, hdc, Icon::Close, cx0 + cw0 * 0.5, cy0 + ch0 * 0.5, 16.0,
-              if hot { g_text() } else { g_text2() });
+              if hot || press { g_text() } else { g_text2() });
 
     // 内容区
     let v = l.settings_view();
@@ -271,7 +283,7 @@ pub(crate) unsafe fn draw_settings(g: *mut c_void, hdc: HDC, s: &State, l: &Layo
     clip_end(g, hdc, clip);
     let view_h = (v.bottom - v.top) as f32;
     let max = max_scroll(s, l);
-    let content_h = (content_bottom(s, l) + 32.0 - v.top as f32).max(view_h);
+    let content_h = content_height(s, l);
     crate::ui::scroll::bar(g, l, v.top as f32, view_h,
                            s.scroll_list.clamp(0.0, max), max, content_h,
                            s.scroll_fade, s.scroll_hover);
@@ -335,6 +347,19 @@ fn fmt_bytes(bytes: u64) -> String {
     } else {
         format!("{:.0} KB", bytes as f64 / 1024.0)
     }
+}
+
+/// 整行可点的表单行视觉：悬停/按压时在卡片内铺一层极淡叠层（不改变几何）。
+unsafe fn form_row_bg(g: *mut c_void, l: &Layout, y: f32, h: f32, hot: bool, press: bool) {
+    if !hot && !press { return; }
+    let x = l.settings_main_x();
+    let w = l.settings_card_w();
+    widgets::row_bg(g, x + 8.0, y, w - 16.0, h, hot, false, press);
+}
+
+/// 整行可点的表单行命中矩形（与 `form_row_bg` 同一份几何）。
+fn form_row_rect(l: &Layout, y: f32, h: f32) -> RECT {
+    rect(l.settings_main_x() + 8.0, y, l.settings_card_w() - 16.0, h)
 }
 
 /// 设置行：左侧标题/说明 + 右侧控件区域。返回行高。
@@ -416,9 +441,13 @@ unsafe fn draw_library(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: &
     widgets::card(g, x, oy, w, opt_h, R_LG);
     for (i, (title, sub, on)) in scan_rows.iter().enumerate() {
         let ry = oy + 10.0 + i as f32 * 56.0;
+        let id = ids::SET_OPT_BASE + i as u8;
+        let hot = s.hover_btn == id;
+        let press = s.pressed_btn == id;
+        form_row_bg(g, l, ry + 2.0, 52.0, hot, press);
         let _ = setting_row(hdc, x + 20.0, ry, w - 40.0, title, sub);
         let sw = lib_opt_switch_btn(l, y, n, i);
-        widgets::switch(g, sw.left as f32, sw.top as f32, *on);
+        widgets::switch_ex(g, sw.left as f32, sw.top as f32, *on, hot, press);
     }
 
     // 曲库统计 / 最近播放
@@ -485,12 +514,17 @@ unsafe fn draw_look(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: &Lay
     label(hdc, &format!("当前：{cur_name}"), x + 20.0, ay + 90.0, 200.0, c_mute(), F_XS, W_REG);
     for (i, c) in crate::theme::ACCENTS.iter().enumerate() {
         let (cx, cyy) = accent_center(l, y, i);
+        let hot = s.hover_btn == ids::SET_ACCENT_BASE + i as u8;
         if s.accent_idx == i as u8 {
             // box-shadow: 0 0 0 2px panel, 0 0 0 4px t2
             fill_round(g, cx - 15.0, cyy - 15.0, 30.0, 30.0, 15.0, g_text2());
             fill_round(g, cx - 13.0, cyy - 13.0, 26.0, 26.0, 13.0, g_panel());
+        } else if hot {
+            // 悬停外环：弱一档，提示可点
+            fill_round(g, cx - 14.0, cyy - 14.0, 28.0, 28.0, 14.0, ga(96, th().t2));
+            fill_round(g, cx - 12.5, cyy - 12.5, 25.0, 25.0, 12.5, g_panel());
         }
-        fill_round(g, cx - 11.0, cyy - 11.0, 22.0, 22.0, 11.0, ga(255, c.0));
+        fill_round(g, cx - 11.0, cyy - 11.0, 22.0, 22.0, 11.0, ga(255, c.main));
     }
 
     // 界面细节
@@ -498,13 +532,17 @@ unsafe fn draw_look(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: &Lay
     widgets::card(g, x, dy, w, 138.0, R_LG);
     label(hdc, "界面细节", x + 20.0, dy + 26.0, w - 40.0, c_text(), F_MD, W_SEMI);
     for (i, &(_, title, sub)) in LOOK_DETAIL.iter().enumerate() {
-        let on = match LOOK_DETAIL[i].0 {
+        let id = LOOK_DETAIL[i].0;
+        let on = match id {
             ids::SET_SHOW_COVERS => s.cfg.show_covers, _ => s.cfg.window_rounded,
         };
         let ry = dy + 40.0 + i as f32 * 52.0;
+        let hot = s.hover_btn == id;
+        let press = s.pressed_btn == id;
+        form_row_bg(g, l, ry + 2.0, 48.0, hot, press);
         let _ = setting_row(hdc, x + 20.0, ry, w - 40.0, title, sub);
         let sw = look_detail_switch_btn(l, y, i);
-        widgets::switch(g, sw.left as f32, sw.top as f32, on);
+        widgets::switch_ex(g, sw.left as f32, sw.top as f32, on, hot, press);
     }
 }
 
@@ -519,13 +557,15 @@ unsafe fn draw_playback(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: 
         let on = match id {
             ids::SET_RESUME_POS => s.cfg.resume_position,
             ids::SET_AUTO_NEXT => s.cfg.auto_next,
-            ids::SET_REMEMBER_MODE => s.cfg.remember_mode,
-            _ => s.cfg.replay_gain,
+            _ => s.cfg.remember_mode,
         };
         let ry = y + HEAD_H + 40.0 + i as f32 * 56.0;
+        let hot = s.hover_btn == id;
+        let press = s.pressed_btn == id;
+        form_row_bg(g, l, ry + 2.0, 52.0, hot, press);
         let _ = setting_row(hdc, x + 20.0, ry, w - 40.0, title, sub);
         let sw = play_switch_btn(l, y, i);
-        widgets::switch(g, sw.left as f32, sw.top as f32, on);
+        widgets::switch_ex(g, sw.left as f32, sw.top as f32, on, hot, press);
     }
 
     // 默认播放模式
@@ -623,14 +663,15 @@ unsafe fn draw_audio(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: &La
     widgets::button(g, hdc, db, widgets::ButtonKind::Secondary, &dev_name, None,
                     s.hover_btn == ids::SET_AUDIO_DEVICE, false);
     let _ = setting_row(hdc, x + 20.0, ay + 100.0, w - 40.0, "采样率",
-                        "按声卡自适应，高采样率会增加 CPU 占用");
+                        "按声卡自适应（只读），高采样率会增加 CPU 占用");
     let rate_items = ["44.1 kHz", "48 kHz", "96 kHz"];
     let rate_rects: Vec<RECT> = (0..3).map(|i| {
         let bx = x + w - 22.0 - (74.0 * 3.0 + 2.0 * 2.0);
         rect(bx + i as f32 * 76.0, ay + 111.0, 74.0, 26.0)
     }).collect();
     let rate_active = if rate < 46_000 { 0 } else if rate <= 72_000 { 1 } else { 2 };
-    widgets::segmented_group(g, hdc, &rate_rects, &rate_items, rate_active);
+    // 只读展示：不能伪装成可点分段控件（命中里没有它）
+    widgets::segmented_readonly(g, hdc, &rate_rects, &rate_items, rate_active);
     let _ = setting_row(hdc, x + 20.0, ay + 156.0, w - 40.0, "缓冲大小",
                         "越大越不易卡顿，延迟也略高");
     let buf_items = ["默认", "256", "512", "1024"];
@@ -647,14 +688,17 @@ unsafe fn draw_audio(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: &La
     widgets::card(g, x, gy, w, 168.0, R_LG);
     label(hdc, "音量与增益", x + 20.0, gy + 26.0, w - 40.0, c_text(), F_MD, W_SEMI);
     let rows = [
-        ("音量归一化", "依据 ReplayGain 标签统一响度，只衰减不放大", s.cfg.replay_gain),
-        ("记住音量", "重启后保留上次的音量大小", s.cfg.remember_volume),
+        (ids::SET_REPLAY, "音量归一化", "依据 ReplayGain 标签统一响度，只衰减不放大", s.cfg.replay_gain),
+        (ids::SET_REMEMBER_VOL, "记住音量", "重启后保留上次的音量大小", s.cfg.remember_volume),
     ];
-    for (i, (title, sub, on)) in rows.iter().enumerate() {
+    for (i, &(id, title, sub, on)) in rows.iter().enumerate() {
         let ry = gy + 40.0 + i as f32 * 56.0;
+        let hot = s.hover_btn == id;
+        let press = s.pressed_btn == id;
+        form_row_bg(g, l, ry + 2.0, 52.0, hot, press);
         let _ = setting_row(hdc, x + 20.0, ry, w - 40.0, title, sub);
         let sw = if i == 0 { settings_audio_replay_btn(l, y) } else { audio_remember_vol_btn(l, y) };
-        widgets::switch(g, sw.left as f32, sw.top as f32, *on);
+        widgets::switch_ex(g, sw.left as f32, sw.top as f32, on, hot, press);
     }
 }
 
@@ -699,7 +743,7 @@ unsafe fn draw_about(g: *mut c_void, hdc: HDC, _s: &State, x: f32, y: f32, l: &L
         fill_round(g, x + w - 24.0 - vw - 18.0, ry + 1.0, vw + 18.0, 20.0, 10.0,
                    ga(46, th().accent));
         text_center_y(hdc, v, x + w - 24.0 - vw - 9.0, ry + 11.0,
-                      crate::theme::c_accent(), F_10, W_REG);
+                      crate::theme::c_accent_text(), F_10, W_REG);
     }
 }
 
@@ -743,7 +787,8 @@ pub(crate) fn hit_settings(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -
             } else {
                 let mut found = false;
                 for i in 0..3 {
-                    if rect_hit(&lib_opt_switch_btn(l, y0, n, i), x, y) {
+                    let ry = lib_opts_y(y0, n) + 10.0 + i as f32 * 56.0;
+                    if rect_hit(&form_row_rect(l, ry, 56.0), x, y) {
                         h.btn = ids::SET_OPT_BASE + i as u8;
                         found = true;
                         break;
@@ -777,7 +822,8 @@ pub(crate) fn hit_settings(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -
                 }
                 if !found {
                     for (i, item) in LOOK_DETAIL.iter().enumerate() {
-                        if rect_hit(&look_detail_switch_btn(l, y0, i), x, y) {
+                        let ry = look_detail_y(y0) + 40.0 + i as f32 * 52.0;
+                        if rect_hit(&form_row_rect(l, ry, 52.0), x, y) {
                             h.btn = item.0;
                             found = true;
                             break;
@@ -819,7 +865,8 @@ pub(crate) fn hit_settings(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -
                     h.btn = ids::HOTKEY_CLEAR;
                 } else {
                     for (i, item) in PLAY_BEHAVIOR.iter().enumerate() {
-                        if rect_hit(&play_switch_btn(l, y0, i), x, y) {
+                        let ry = y0 + HEAD_H + 40.0 + i as f32 * 56.0;
+                        if rect_hit(&form_row_rect(l, ry, 56.0), x, y) {
                             h.btn = item.0;
                             break;
                         }
@@ -834,12 +881,13 @@ pub(crate) fn hit_settings(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -
             }
         }
         PAGE_AUDIO => {
+            let gy = audio_gain_y(y0);
             if rect_hit(&audio_device_btn(l, y0), x, y) {
                 h.btn = ids::SET_AUDIO_DEVICE;
-            } else if rect_hit(&audio_remember_vol_btn(l, y0), x, y) {
-                h.btn = ids::SET_REMEMBER_VOL;
-            } else if rect_hit(&settings_audio_replay_btn(l, y0), x, y) {
+            } else if rect_hit(&form_row_rect(l, gy + 40.0, 56.0), x, y) {
                 h.btn = ids::SET_REPLAY;
+            } else if rect_hit(&form_row_rect(l, gy + 40.0 + 56.0, 56.0), x, y) {
+                h.btn = ids::SET_REMEMBER_VOL;
             } else {
                 for i in 0..4 {
                     if rect_hit(&audio_buffer_btn(l, y0, i), x, y) {

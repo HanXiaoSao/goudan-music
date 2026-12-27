@@ -11,7 +11,7 @@ use crate::render::gfx::{
 use crate::state::State;
 use crate::theme::scale::*;
 use crate::theme::{
-    c_mute, c_text, c_text2, g_accent, g_hover_bg, g_line, g_mute, g_text, g_text2,
+    c_mute, c_text, c_text2, g_accent, g_line, g_mute, g_text, g_text2,
 };
 use crate::ui::icons::Icon;
 use crate::ui::ids;
@@ -45,13 +45,16 @@ pub(crate) unsafe fn draw(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     fill_round(g, x + 1.0, y + l.queue_header_h() - 1.5, w - 2.0, 1.0, 0.0, g_line());
     // 关闭键（26×26 r7）
     let cb = l.queue_close_btn();
-    if s.hover_btn == ids::QUEUE_CLOSE {
+    let cb_hot = s.hover_btn == ids::QUEUE_CLOSE;
+    let cb_press = s.pressed_btn == ids::QUEUE_CLOSE;
+    let cb_fill = widgets::press_fill(cb_hot, cb_press);
+    if cb_fill != 0 {
         fill_round(g, cb.left as f32, cb.top as f32, (cb.right - cb.left) as f32,
-                   (cb.bottom - cb.top) as f32, 7.0, g_hover_bg());
+                   (cb.bottom - cb.top) as f32, 7.0, cb_fill);
     }
     draw_icon(g, hdc, Icon::Close, (cb.left + cb.right) as f32 * 0.5,
               (cb.top + cb.bottom) as f32 * 0.5, 15.0,
-              if s.hover_btn == ids::QUEUE_CLOSE { g_text() } else { g_mute() });
+              if cb_hot || cb_press { g_text() } else { g_mute() });
 
     // 列表
     let top = l.queue_list_top();
@@ -71,7 +74,7 @@ pub(crate) unsafe fn draw(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let count = (view_h / row_h) as usize + 2;
     let style = RowStyle {
         band_x: x + 6.0, band_w: w - 12.0, row_h, thumb_x: x + 16.0,
-        thumb_size: 36.0, thumb_r: 5.0, title_x: x + 62.0,
+        thumb_size: 36.0, thumb_r: R_XS, title_x: x + 62.0,
         title_w: (w - 12.0 - 62.0 - 56.0).max(60.0), album: None,
         dur_right: r.right as f32 - 34.0, rm_cx: r.right as f32 - 21.0,
         page: false, drag_cx: 0.0, num_cx: 0.0, title_dy: -7.0, artist_dy: 9.0,
@@ -87,11 +90,13 @@ pub(crate) unsafe fn draw(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
         draw_row(g, hdc, s, &style, i, ti, ry, cur, picked || cur,
                  s.queue_hover == Some(i), s.queue_pressed == Some(i));
     }
+    draw_drop_indicator(g, s, x + 6.0, w - 12.0, top, row_h, sc, list.len());
     clip_end(g, hdc, clip);
 
     if max > 0.5 {
-        crate::ui::scroll::bar(g, l, top, view_h, sc, max, content,
-                               s.scroll_fade, s.scroll_hover);
+        // 小窗的滚动条必须画在弹窗内部右缘，不能沿用整窗右缘的主区轨道
+        crate::ui::scroll::bar_at(g, r.right as f32 - 8.0, top, view_h, sc, max, content,
+                                  s.scroll_fade, s.scroll_hover);
     }
 }
 
@@ -135,14 +140,14 @@ unsafe fn draw_row(g: *mut c_void, hdc: HDC, s: &State, st: &RowStyle,
         }
     }
     let ring = if st.page {
-        crate::theme::g_row_surface(hot, cur, held)
+        crate::theme::g_row_surface_mix(hot, cur, held, widgets::hover_mix())
     } else {
-        crate::theme::g_panel_surface(hot, selected, held)
+        crate::theme::g_panel_surface_mix(hot, selected, held, widgets::hover_mix())
     };
     widgets::cover_or_gradient(g, s, ti, ti, st.thumb_x,
         ry + (st.row_h - st.thumb_size) * 0.5, st.thumb_size, st.thumb_r, ring);
     label(hdc, &t.title, st.title_x, cy + st.title_dy, st.title_w,
-          if cur { crate::theme::c_accent() } else { c_text() }, F_SM, W_SEMI);
+          if cur { crate::theme::c_accent_text() } else { c_text() }, F_SM, W_SEMI);
     let artist = if t.artist.is_empty() { "未知艺术家" } else { t.artist.as_str() };
     label(hdc, artist, st.title_x, cy + st.artist_dy, st.title_w, c_mute(), st.artist_fs, W_REG);
     if let Some((ax, aw)) = st.album {
@@ -152,7 +157,12 @@ unsafe fn draw_row(g: *mut c_void, hdc: HDC, s: &State, st: &RowStyle,
     }
     let dur = widgets::fmt_clock(t.duration as u64);
     text_right_center_y(hdc, &dur, st.dur_right, cy, c_mute(), st.dur_fs, W_REG);
-    if hot { draw_icon(g, hdc, Icon::Close, st.rm_cx, cy, 15.0, g_text()); }
+    if hot {
+        let k = widgets::hover_mix();
+        let base = if st.page { crate::theme::th().bg } else { crate::theme::th().panel };
+        let col = crate::theme::blend(base, crate::theme::th().t1, k);
+        draw_icon(g, hdc, Icon::Close, st.rm_cx, cy, 15.0, crate::theme::ga(255, col));
+    }
 }
 
 /// 队列行命中：小窗与整页都先算同一行，再判断移除键。
@@ -164,6 +174,19 @@ pub(crate) fn hit_row(top: f32, row_h: f32, scroll: f32, count: usize,
     if rel < 0.0 || rel >= count as f32 * row_h { return None; }
     let i = (rel / row_h) as usize;
     Some((i, (x - rm_cx).abs() <= rm_half))
+}
+
+/// 拖拽落点指示：在目标槽位边界画 2px 强调色插入线（含拖到末尾）。
+/// 小窗与整页共用；`top` 是首行未滚动前的屏幕 y，`sc` 是当前滚动偏移。
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_drop_indicator(g: *mut c_void, s: &State, band_x: f32, band_w: f32,
+                              top: f32, row_h: f32, sc: f32, count: usize) {
+    let Some(from) = s.queue_drag else { return };
+    let to = s.queue_drop.min(count);
+    if to == from || to == from + 1 { return; }
+    let y = top + to as f32 * row_h - sc;
+    if y < top - 0.5 || y > top + (count as f32 * row_h - sc) + 0.5 { return; }
+    fill_round(g, band_x + 12.0, y - 1.0, (band_w - 24.0).max(20.0), 2.0, 1.0, g_accent());
 }
 
 /// 队列整页。
@@ -180,13 +203,16 @@ pub(crate) unsafe fn draw_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) 
           c_mute(), F_SM, W_REG);
     widgets::subhead(g, hdc, x, l.queue_sub_y(), "待播放", w * 0.5);
 
-    // 右侧工具胶囊：清空 / 保存为歌单（与 subhead 垂直居中）
+    // 右侧工具胶囊：清空 / 保存为歌单（与 subhead 垂直居中）；空队列时禁用
+    let has_items = !list.is_empty();
     let cb = l.queue_page_clear_btn();
-    widgets::tool_button(g, hdc, cb, "清空", Some(Icon::Close),
-                         false, s.hover_btn == ids::QUEUE_CLEAR_PAGE);
+    widgets::tool_button_ex(g, hdc, cb, "清空", Some(Icon::Close),
+                            false, s.hover_btn == ids::QUEUE_CLEAR_PAGE,
+                            s.pressed_btn == ids::QUEUE_CLEAR_PAGE, has_items);
     let sb = l.queue_page_save_btn();
-    widgets::tool_button(g, hdc, sb, "保存为歌单", Some(Icon::Plus),
-                         false, s.hover_btn == ids::QUEUE_SAVE);
+    widgets::tool_button_ex(g, hdc, sb, "保存为歌单", Some(Icon::Plus),
+                            false, s.hover_btn == ids::QUEUE_SAVE,
+                            s.pressed_btn == ids::QUEUE_SAVE, has_items);
 
     let table_top = l.queue_table_top();
     let list_top = table_top + crate::layout::THEAD_H;
@@ -210,12 +236,12 @@ pub(crate) unsafe fn draw_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) 
     let line_r = l.content_right();
     fill_round(g, line_l, table_top + crate::layout::THEAD_H - 1.0,
                line_r - line_l, 1.0, 0.0, g_line());
-    let hash_w = crate::render::gfx::text_w(hdc, "#", F_10, W_MED) as f32;
-    text_center_y(hdc, "#", qc.num_cx - hash_w * 0.5, cy, c_mute(), F_10, W_MED);
-    label(hdc, "歌曲", qc.info_x, cy, qc.info_w, c_mute(), F_10, W_MED);
-    label(hdc, "专辑", qc.album_x, cy, qc.album_w, c_mute(), F_10, W_MED);
+    let hash_w = crate::render::gfx::text_w(hdc, "#", F_XS, W_MED) as f32;
+    text_center_y(hdc, "#", qc.num_cx - hash_w * 0.5, cy, c_mute(), F_XS, W_MED);
+    label(hdc, "歌曲", qc.info_x, cy, qc.info_w, c_mute(), F_XS, W_MED);
+    label(hdc, "专辑", qc.album_x, cy, qc.album_w, c_mute(), F_XS, W_MED);
     crate::render::gfx::text_right_center_y(hdc, "时长", qc.dur_right, cy,
-                                            c_mute(), F_10, W_MED);
+                                            c_mute(), F_XS, W_MED);
 
     let clip = scroll::main_clip(g, hdc, l, list_top, view_h);
     let first = (sc / row_h).floor() as usize;
@@ -233,9 +259,12 @@ pub(crate) unsafe fn draw_page(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) 
         let ti = list[i];
         let ry = list_top + i as f32 * row_h - sc;
         let cur = s.current == Some(ti);
-        draw_row(g, hdc, s, &style, i, ti, ry, cur, cur,
+        // 整页同样支持单击选中（此前只传了 cur，点了看不到任何反馈）
+        draw_row(g, hdc, s, &style, i, ti, ry, cur,
+                 cur || s.queue_selected == Some(i),
                  s.hover_row == Some(i), s.pressed_row == Some(i));
     }
+    draw_drop_indicator(g, s, x, w, list_top, row_h, sc, list.len());
     clip_end(g, hdc, clip);
     scroll::bar(g, l, list_top, view_h, sc, max, content, s.scroll_fade, s.scroll_hover);
 }

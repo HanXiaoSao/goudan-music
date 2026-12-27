@@ -6,10 +6,10 @@ use winapi::shared::windef::HDC;
 use crate::flac::Track;
 use crate::layout::{COL_DUR, COL_GAP, COL_IDX, COL_PAD};
 use crate::render::gfx::{
-    draw_icon, fill_round_grad, label, label_mark, label_num_right, text_center_y, text_w,
+    draw_icon, fill_round, label, label_mark, label_num_right, text_center_y, text_w,
 };
 use crate::theme::scale::*;
-use crate::theme::{c_mute, c_text, c_text2, g_text};
+use crate::theme::{c_mute, c_text, c_text2};
 use crate::ui::icons::Icon;
 use crate::ui::widgets;
 
@@ -18,6 +18,10 @@ use crate::ui::widgets;
 pub(crate) enum RowIcon {
     None,
     Remove,
+    /// 歌单「添加歌曲」页：尚未加入
+    Add,
+    /// 歌单「添加歌曲」页：已加入
+    Added,
 }
 
 /// 一行歌曲的全部可变信息。
@@ -75,26 +79,26 @@ pub(crate) unsafe fn track_row(g: *mut c_void, hdc: HDC, r: &TrackRow) {
     let cx0 = tx;
     let drew_cover = match r.cover {
         Some((img, px)) if !img.is_null() => {
-            let ring = crate::theme::g_row_surface(r.hover, r.picked || r.cur, r.held);
-            crate::render::gfx::draw_cover_on(g, img, px, cx0, cy - cs * 0.5, cs, 5.0, ring);
+            let ring = crate::theme::g_row_surface_mix(
+                r.hover, r.picked || r.cur, r.held, widgets::hover_mix());
+            crate::render::gfx::draw_cover_on(g, img, px, cx0, cy - cs * 0.5, cs, R_XS, ring);
             true
         }
         _ => false,
     };
     if !drew_cover {
-        let (cg1, cg2) = crate::theme::cover_grad(r.index.saturating_sub(1) as usize);
-        fill_round_grad(g, cx0, cy - cs * 0.5, cs, cs, 5.0, cg1, cg2);
+        fill_round(g, cx0, cy - cs * 0.5, cs, cs, R_XS, crate::theme::g_cover_empty());
     }
 
     let t = r.track;
     // 设计稿 `.trow .name{gap:10px}`：封面 34 + 10 = 歌名起点
     let title_x = tx + 44.0;
     let title_max = (ax - COL_GAP - title_x).max(40.0);
-    let title_col = if r.cur { crate::theme::c_accent() } else { c_text() };
+    let title_col = if r.cur { crate::theme::c_accent_text() } else { c_text() };
     let artist_txt = if t.artist.is_empty() { "—" } else { &t.artist };
     let album_txt = if t.album.is_empty() { "—" } else { &t.album };
     if let Some(terms) = r.highlight {
-        let mark = crate::theme::c_accent();
+        let mark = crate::theme::c_accent_text();
         label_mark(hdc, &t.title, title_x, cy, title_max, title_col, mark,
                    F_MD, W_SEMI, terms);
         label_mark(hdc, artist_txt, ax, cy, (alx - ax - COL_GAP).max(20.0),
@@ -111,8 +115,8 @@ pub(crate) unsafe fn track_row(g: *mut c_void, hdc: HDC, r: &TrackRow) {
         label(hdc, album_txt, alx, cy,
               (album_right - alx).max(20.0), c_text2(), F_SM, W_REG);
     }
-    // 行尾有移除图标时，时长整体左让一列，避免图标压在时间上
-    let has_icon = matches!(r.icon, RowIcon::Remove);
+    // 行尾有图标时，时长整体左让一列，避免图标压在时间上
+    let has_icon = !matches!(r.icon, RowIcon::None);
     let dur_right = if has_icon { right - 24.0 } else { right };
     let dur = crate::ui::widgets::fmt_clock(t.duration as u64);
     label_num_right(hdc, &dur, dur_right, cy, c_mute(), F_SM, W_REG);
@@ -123,8 +127,21 @@ pub(crate) unsafe fn track_row(g: *mut c_void, hdc: HDC, r: &TrackRow) {
         RowIcon::None => {}
         RowIcon::Remove => {
             if r.hover {
-                draw_icon(g, hdc, Icon::Close, hcx, cy, 14.0, g_text());
+                let k = widgets::hover_mix();
+                let col = crate::theme::blend(crate::theme::th().panel, crate::theme::th().t1, k);
+                draw_icon(g, hdc, Icon::Close, hcx, cy, 14.0, crate::theme::ga(255, col));
             }
+        }
+        RowIcon::Add | RowIcon::Added => {
+            // 添加页常显状态：已加入 = 强调色勾，未加入 = 弱化加号
+            let added = matches!(r.icon, RowIcon::Added);
+            let k = widgets::hover_mix();
+            let want = if added { crate::theme::th().accent } else { crate::theme::th().t3 };
+            let base = crate::theme::th().panel;
+            let col = if r.hover { crate::theme::blend(base, want, k) } else { want };
+            let ic = if added { Icon::Check } else { Icon::Plus };
+            draw_icon(g, hdc, ic, hcx, cy, if added { 15.0 } else { 14.0 },
+                      crate::theme::ga(255, col));
         }
     }
     // 底部分隔线（极淡）

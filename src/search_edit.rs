@@ -147,6 +147,7 @@ pub(crate) unsafe fn track_leave(hwnd: HWND) {
 /// Park a flag and let the next paint clear it.
 pub(crate) unsafe fn hover_left() {
     HOVER_LEAVE.store(true, Ordering::Relaxed);
+    crate::window_proc::set_cursor_kind(0);
     let cv = CANVAS_HWND as HWND;
     if !cv.is_null() {
         InvalidateRect(cv, ptr::null(), 0);

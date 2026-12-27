@@ -104,7 +104,6 @@ match key {
             // 歌单详情 / 添加页：Esc 退回歌单总览（和返回箭头一致）
             s.set_view(View::Playlists);
             s.scroll_list = 0.0;
-            s.scroll_list_t = 0.0;
         } else {
             s.set_view(View::Library);
         }

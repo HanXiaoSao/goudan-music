@@ -2,10 +2,10 @@
 # Reports Private Bytes (the metric we track) plus CPU share of the whole machine.
 #
 #   .\measure_stage3.ps1                       # uses .\test_flac100
-#   .\measure_stage3.ps1 -Folder "D:\Music" -Exe .\target\release\RustPlayer.exe
+#   .\measure_stage3.ps1 -Folder "D:\Music" -Exe .\target\release\goudan-music.exe
 param(
     [string]$Folder = ".\test_flac100",
-    [string]$Exe = ".\target\release\RustPlayer.exe",
+    [string]$Exe = ".\target\release\goudan-music.exe",
     [int]$StartIndex = 49
 )
 
@@ -28,7 +28,7 @@ $p = Start-Process -FilePath $Exe -ArgumentList @("`"$Folder`"", $StartIndex) -P
 Start-Sleep -Seconds 6
 $p.Refresh()
 
-Write-Host "Stage 3 - RustPlayer" -ForegroundColor Cyan
+Write-Host "Stage 3 - GoudanMusic" -ForegroundColor Cyan
 Write-Host ("display: {0}x{1} @ {2}%" -f `
     [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width, `
     [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height, `

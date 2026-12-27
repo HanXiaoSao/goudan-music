@@ -3,19 +3,22 @@
 //! 原来的 `GdipLoadImageFromStream` 会把 1500px 原图整张解进内存（≈8.6MB），
 //! 峰值直接击穿 10MB 预算。WIC 的 scaler 只读缩放所需的数据块，峰值 ≤0.5MB。
 //! 运行期优先读磁盘缓存（160×160×4 = 100KB），首次生成后才走 WIC。
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
 
 use winapi::ctypes::c_void;
 use winapi::shared::guiddef::GUID;
 use winapi::shared::wtypesbase::CLSCTX_INPROC_SERVER;
 use winapi::um::combaseapi::CoCreateInstance;
+use winapi::um::libloaderapi::{GetProcAddress, LoadLibraryW};
 use winapi::um::objbase::CoInitialize;
+use winapi::um::objidlbase::IStream;
 use winapi::um::unknwnbase::IUnknown;
-use winapi::um::winnt::GENERIC_READ;
 use winapi::um::wincodec::{
     GUID_WICPixelFormat32bppBGRA, IWICBitmapClipper, IWICBitmapDecoder, IWICBitmapFrameDecode,
     IWICBitmapScaler, IWICFormatConverter, IWICImagingFactory,
@@ -29,9 +32,6 @@ use crate::render::gfx::{GdipCreateBitmapFromScan0, GdipDisposeImage};
 fn tile_bytes(px: i32) -> usize { px as usize * px as usize * 4 }
 /// 磁盘缓存上限：按**字节**算，不再用张数（1500 张 × 100KB 其实是 150MB，和文档承诺的 30MB 差 5 倍）。
 const MAX_CACHE_BYTES: u64 = 50 * 1024 * 1024;
-/// 内嵌封面搬运用固定缓冲。原实现 `vec![0u8; len]` 最多一次性驻留 6MB，
-/// 是峰值内存击穿 10MB 的真正原因（解码本身只占 100KB）。
-const COPY_BUF: usize = 64 * 1024;
 
 // CLSID_WICImagingFactory / IID_IWICImagingFactory，直接写常量避免依赖宏生成的符号
 const CLSID_FACTORY: GUID = GUID {
@@ -58,6 +58,8 @@ pub(crate) struct CoverDone {
     pub(crate) gen: u64,
     pub(crate) px: i32,
     pub(crate) pix: Vec<u8>,
+    /// 任务出队时已经不在当前 want 集合里：跳过解码，UI 只清 pending 不记失败
+    pub(crate) skipped: bool,
 }
 
 pub(crate) struct Cover {
@@ -120,28 +122,9 @@ unsafe fn release<T>(p: *mut T) {
     if !p.is_null() { (*(p as *mut IUnknown)).Release(); }
 }
 
-/// 用 WIC 把任意格式的图片缩放到 160×160 BGRA。
-/// 关键：`IWICBitmapScaler` 边解码边采样，不会先把整张 1500px 图解进内存。
-unsafe fn wic_tile(src: &Path, px: i32) -> Option<Vec<u8>> {
-    let mut factory: *mut IWICImagingFactory = ptr::null_mut();
-    if CoCreateInstance(&CLSID_FACTORY, ptr::null_mut(), CLSCTX_INPROC_SERVER,
-        &IID_FACTORY, &mut factory as *mut _ as *mut *mut c_void) != 0 || factory.is_null() {
-        return None;
-    }
-
-    let wide: Vec<u16> = src.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
-    let mut decoder: *mut IWICBitmapDecoder = ptr::null_mut();
-    if (*factory).CreateDecoderFromFilename(wide.as_ptr(), ptr::null(), GENERIC_READ,
-        WICDecodeMetadataCacheOnDemand, &mut decoder) != 0 || decoder.is_null() {
-        release(factory);
-        return None;
-    }
-    let mut frame: *mut IWICBitmapFrameDecode = ptr::null_mut();
-    if (*decoder).GetFrame(0, &mut frame) != 0 || frame.is_null() {
-        release(decoder); release(factory);
-        return None;
-    }
-
+/// 把已经解好的 WIC 帧裁中心正方形并缩放到 px×px 的 BGRA 缓冲。
+unsafe fn wic_scale_frame(factory: *mut IWICImagingFactory,
+                          frame: *mut IWICBitmapFrameDecode, px: i32) -> Option<Vec<u8>> {
     let mut scaler: *mut IWICBitmapScaler = ptr::null_mut();
     let mut converter: *mut IWICFormatConverter = ptr::null_mut();
     let mut clipper: *mut IWICBitmapClipper = ptr::null_mut();
@@ -175,37 +158,65 @@ unsafe fn wic_tile(src: &Path, px: i32) -> Option<Vec<u8>> {
             WICBitmapDitherTypeNone, ptr::null(), 0.0, WICBitmapPaletteTypeMedianCut) == 0
         && (*converter).CopyPixels(ptr::null(), (px * 4) as u32,
             bytes as u32, out.as_mut_ptr()) == 0;
-
     release(converter);
     release(scaler);
     if has_clip { release(clipper); }
-    release(frame);
-    release(decoder);
-    release(factory);
     if ok { Some(out) } else { None }
 }
 
-/// 根据图片魔数选扩展名：WIC 的 `CreateDecoderFromFilename` 依赖扩展名选择解码器，
-/// 旧实现把内嵌图临时文件一律写成 `.src`，很多机器上直接解码失败（封面不显示）。
-fn image_ext(h: &[u8]) -> &'static str {
-    if h.len() >= 3 && h[0] == 0xFF && h[1] == 0xD8 && h[2] == 0xFF {
-        "jpg"
-    } else if h.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "png"
-    } else if h.starts_with(b"GIF8") {
-        "gif"
-    } else if h.starts_with(b"BM") {
-        "bmp"
-    } else if h.starts_with(&[0x49, 0x49, 0x2A, 0x00]) || h.starts_with(&[0x4D, 0x4D, 0x00, 0x2A]) {
-        "tif"
-    } else if h.len() >= 12 && &h[0..4] == b"RIFF" && &h[8..12] == b"WEBP" {
-        "webp"
-    } else {
-        "jpg"
+/// 动态取 `shlwapi!SHCreateMemStream`：把内存里的封面字节包成 IStream，
+/// 不需要先写临时文件再让 WIC 打开（受限目录 / 只读环境里封面仍能显示）。
+unsafe fn mem_stream_fn() -> Option<extern "system" fn(*const u8, u32) -> *mut c_void> {
+    use std::sync::OnceLock;
+    static ADDR: OnceLock<usize> = OnceLock::new();
+    let addr = *ADDR.get_or_init(|| {
+        let wide: Vec<u16> = "shlwapi.dll".encode_utf16().chain(std::iter::once(0)).collect();
+        let h = LoadLibraryW(wide.as_ptr());
+        if h.is_null() { return 0; }
+        let p = GetProcAddress(h, c"SHCreateMemStream".as_ptr());
+        p as usize
+    });
+    if addr == 0 { None } else {
+        Some(std::mem::transmute::<usize, extern "system" fn(*const u8, u32) -> *mut c_void>(addr))
     }
 }
 
-/// 解码内嵌封面：先查磁盘缓存，未命中才写临时文件走 WIC 缩放解码。
+/// 用 WIC 从内存字节解码并缩放到 px×px BGRA（全程不落盘）。
+unsafe fn wic_tile_bytes(data: &[u8], px: i32) -> Option<Vec<u8>> {
+    if data.is_empty() { return None; }
+    let create_mem = mem_stream_fn()?;
+    let mut factory: *mut IWICImagingFactory = ptr::null_mut();
+    if CoCreateInstance(&CLSID_FACTORY, ptr::null_mut(), CLSCTX_INPROC_SERVER,
+        &IID_FACTORY, &mut factory as *mut _ as *mut *mut c_void) != 0 || factory.is_null() {
+        return None;
+    }
+    let stream = create_mem(data.as_ptr(), data.len().min(u32::MAX as usize) as u32);
+    if stream.is_null() {
+        release(factory);
+        return None;
+    }
+    let mut decoder: *mut IWICBitmapDecoder = ptr::null_mut();
+    let dec_ok = (*factory).CreateDecoderFromStream(
+        stream as *const IStream, ptr::null(),
+        WICDecodeMetadataCacheOnDemand, &mut decoder) == 0 && !decoder.is_null();
+    if !dec_ok {
+        release(stream as *mut IUnknown);
+        release(factory);
+        return None;
+    }
+    let mut frame: *mut IWICBitmapFrameDecode = ptr::null_mut();
+    let file_ok = (*decoder).GetFrame(0, &mut frame) == 0 && !frame.is_null();
+    let pix = if file_ok { wic_scale_frame(factory, frame, px) } else { None };
+    release(frame);
+    release(decoder);
+    release(stream as *mut IUnknown);
+    release(factory);
+    pix
+}
+
+/// 解码内嵌封面：先查磁盘缓存；未命中就从音频文件读出内嵌图字节，
+/// 用内存 IStream 交给 WIC 缩放解码（不落临时文件，缓存目录不可写也能显示）。
+/// 磁盘缩略图写入是尽力而为：失败只影响下次启动速度，不影响本次显示。
 pub(crate) fn decode_cover(path: &str, offset: u64, len: u32, px: i32) -> Option<Vec<u8>> {
     if len == 0 || len > 6_000_000 { return None; }
     let (fsize, mtime) = fs::metadata(path).map(|m| {
@@ -219,51 +230,33 @@ pub(crate) fn decode_cover(path: &str, offset: u64, len: u32, px: i32) -> Option
         if pix.len() == tile_bytes(px) { return Some(pix); }
     }
 
-    let dir = cache_dir();
-    let _ = fs::create_dir_all(&dir);
-    let hash = cache.file_name()?.to_string_lossy().replace(".bin", "");
-    let tmp = dir.join(format!("{hash}.tmp"));
-    // 流式搬运：固定 64KB 缓冲，峰值与封面大小无关（原来是 vec![0u8; len]，最多 6MB）
-    let mut head = [0u8; 16];
-    let mut head_n = 0usize;
+    // 只读内嵌图数据本身（通常 30–150KB，最大 6MB），不进临时文件
+    let mut data = vec![0u8; len as usize];
     {
         let mut f = File::open(path).ok()?;
         f.seek(SeekFrom::Start(offset)).ok()?;
-        let mut w = match File::create(&tmp) { Ok(f) => f, Err(_) => return None };
-        let mut buf = vec![0u8; COPY_BUF];
-        let mut left = len as usize;
-        while left > 0 {
-            let n = left.min(buf.len());
-            if f.read_exact(&mut buf[..n]).is_err() || w.write_all(&buf[..n]).is_err() {
-                drop(w);
-                let _ = fs::remove_file(&tmp);
-                return None;
-            }
-            if head_n < head.len() {
-                let take = (head.len() - head_n).min(n);
-                head[head_n..head_n + take].copy_from_slice(&buf[..take]);
-                head_n += take;
-            }
-            left -= n;
-        }
+        f.read_exact(&mut data).ok()?;
     }
-    let ext = image_ext(&head[..head_n]);
-    let tmp_ext = dir.join(format!("{hash}.tmp.{ext}"));
-    if fs::rename(&tmp, &tmp_ext).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return None;
-    }
-    let pix = unsafe { wic_tile(&tmp_ext, px) };
-    let _ = fs::remove_file(&tmp_ext);
-    let pix = pix?;
-    // 原子落盘：先写临时名再改名，避免读到半张图
-    let partial = dir.join(format!("{hash}.part"));
-    if let Ok(mut w) = File::create(&partial) {
-        if w.write_all(&pix).is_ok() {
-            drop(w);
-            if fs::rename(&partial, &cache).is_ok() {
-                // 新写入后就地执行容量裁剪，长会话不会无限增长。
-                trim_cache();
+    let pix = unsafe { wic_tile_bytes(&data, px) }?;
+
+    // 原子落盘：先写临时名再改名，避免读到半张图；任何写失败都直接忽略
+    let dir = cache_dir();
+    if fs::create_dir_all(&dir).is_ok() {
+        if let Some(hash) = cache.file_name().map(|n| n.to_string_lossy().replace(".bin", "")) {
+            let partial = dir.join(format!("{hash}.part"));
+            if let Ok(mut w) = File::create(&partial) {
+                if w.write_all(&pix).is_ok() {
+                    drop(w);
+                    if fs::rename(&partial, &cache).is_ok() {
+                        // 新写入后就地执行容量裁剪，长会话不会无限增长。
+                        trim_cache();
+                    } else {
+                        let _ = fs::remove_file(&partial);
+                    }
+                } else {
+                    drop(w);
+                    let _ = fs::remove_file(&partial);
+                }
             }
         }
     }
@@ -296,12 +289,34 @@ fn trim_cache() {
     }
 }
 
-pub(crate) fn cover_worker(rx: Receiver<CoverJob>, tx: Sender<CoverDone>) {
+/// 当前界面真正需要的封面 key 集合（由 UI 线程维护）。
+/// 封面线程在出队时先查一次：滚动 / 换页后过时的任务直接跳过，
+/// 不再把新可见行排在已经没人看的中转任务后面（快速滚动后封面一直不出来的根因）。
+pub(crate) type WantedKeys = Arc<Mutex<HashSet<u64>>>;
+
+pub(crate) fn cover_worker(rx: Receiver<CoverJob>, tx: Sender<CoverDone>, wanted: WantedKeys) {
     unsafe { CoInitialize(ptr::null_mut()); }
     trim_cache();
     while let Ok(job) = rx.recv() {
+        let still_wanted = {
+            let w = wanted.lock().unwrap_or_else(|e| e.into_inner());
+            w.contains(&job.album)
+        };
+        if !still_wanted {
+            // 清掉过时任务：UI 侧只需从 pending 里移除，不应把它当成坏文件；
+            // 仍要通知一次重绘，UI 才能腾出并发位并派发当前 want 的新任务。
+            let sent = tx.send(CoverDone {
+                album: job.album, gen: job.gen, px: job.px,
+                pix: Vec::new(), skipped: true,
+            }).is_ok();
+            crate::COVER_READY.store(true, std::sync::atomic::Ordering::Relaxed);
+            if !sent { break; }
+            continue;
+        }
         let pix = decode_cover(&job.path, job.offset, job.len, job.px).unwrap_or_default();
-        let sent = tx.send(CoverDone { album: job.album, gen: job.gen, px: job.px, pix }).is_ok();
+        let sent = tx.send(CoverDone {
+            album: job.album, gen: job.gen, px: job.px, pix, skipped: false,
+        }).is_ok();
         crate::COVER_READY.store(true, std::sync::atomic::Ordering::Relaxed);
         if !sent { break; }
     }
@@ -309,7 +324,7 @@ pub(crate) fn cover_worker(rx: Receiver<CoverJob>, tx: Sender<CoverDone>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{cache_path, image_ext};
+    use super::cache_path;
 
     #[test]
     fn thumbnail_key_changes_when_same_size_file_is_replaced() {
@@ -318,14 +333,5 @@ mod tests {
         let c = cache_path("C:/m/a.flac", 10, 20, 1000, 111, 192);
         assert_ne!(a, b);
         assert_eq!(a, c);
-    }
-
-    #[test]
-    fn sniff_common_cover_formats() {
-        assert_eq!(image_ext(&[0xFF, 0xD8, 0xFF, 0xE0]), "jpg");
-        assert_eq!(image_ext(b"\x89PNG\r\n\x1a\n"), "png");
-        assert_eq!(image_ext(b"BM...."), "bmp");
-        assert_eq!(image_ext(b"GIF89a"), "gif");
-        assert_eq!(image_ext(b"RIFF\0\0\0\0WEBPVP8"), "webp");
     }
 }

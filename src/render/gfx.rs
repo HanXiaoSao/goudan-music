@@ -68,7 +68,6 @@ pub(crate) fn GdipDeleteBrush(brush: *mut c_void) -> i32;
     pub(crate) fn GdipDrawPath(g: *mut c_void, pen: *mut c_void, path: *mut c_void) -> i32;
     /// 世界变换：首页 Hero 封面按设计稿 `transform:rotate(4deg)` 倾斜。
     /// 只影响 GDI+ 图元，不影响 GDI 文字；用完必须 `GdipResetWorldTransform`。
-    pub(crate) fn GdipRotateWorldTransform(g: *mut c_void, angle: f32, order: i32) -> i32;
     pub(crate) fn GdipTranslateWorldTransform(g: *mut c_void, dx: f32, dy: f32, order: i32) -> i32;
     pub(crate) fn GdipScaleWorldTransform(g: *mut c_void, sx: f32, sy: f32, order: i32) -> i32;
     pub(crate) fn GdipResetWorldTransform(g: *mut c_void) -> i32;
@@ -87,6 +86,10 @@ pub(crate) fn GdipDeleteBrush(brush: *mut c_void) -> i32;
         color1: u32, color2: u32, wrap: i32, brush: *mut *mut c_void,
     ) -> i32;
     pub(crate) fn GdipSetLineWrapMode(brush: *mut c_void, wrap: i32) -> i32;
+    /// 多色标（三停）渐变：Hero / 详情 Banner 用中间色让品牌主色占主导。
+    pub(crate) fn GdipSetLinePresetBlend(
+        brush: *mut c_void, colors: *const u32, positions: *const f32, count: i32,
+    ) -> i32;
 }
 
 #[repr(C)]
@@ -264,6 +267,44 @@ pub(crate) unsafe fn fill_round_grad_v(
     let p1 = PointF { x, y };
     let p2 = PointF { x, y: y + h };
     fill_round_linear(g, x, y, w, h, r, p1, p2, top, bottom);
+}
+
+/// 三段线性渐变（CSS 角度语义：0° 向上、90° 向右、110° 向右下）。
+///
+/// 端点为深一档主色，中间为主色，末端为副色——与设计稿
+/// `linear-gradient(110deg, 深紫 0%, 紫 38%, 青 130%)` 同构。
+/// `GdipSetLinePresetBlend` 失败时退回两端渐变，不会整块消失。
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn fill_round_grad3(
+    g: *mut c_void, x: f32, y: f32, w: f32, h: f32, r: f32,
+    deg: f32, c0: u32, c1: u32, c2: u32,
+) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let rad = deg.to_radians();
+    let (dx, dy) = (rad.sin(), -rad.cos());
+    let half = (w * dx.abs() + h * dy.abs()) * 0.5;
+    let (cx, cy) = (x + w * 0.5, y + h * 0.5);
+    let p1 = PointF { x: cx - dx * half, y: cy - dy * half };
+    let p2 = PointF { x: cx + dx * half, y: cy + dy * half };
+    let mut brush: *mut c_void = ptr::null_mut();
+    if GdipCreateLineBrush(&p1, &p2, c0, c2, 0, &mut brush) != 0 || brush.is_null() {
+        return;
+    }
+    GdipSetLineWrapMode(brush, 0);
+    let colors = [c0, c1, c2];
+    let positions = [0.0f32, 0.42, 1.0];
+    // 失败时保持两端渐变（c0 → c2）
+    GdipSetLinePresetBlend(brush, colors.as_ptr(), positions.as_ptr(), 3);
+    if r <= 0.01 {
+        GdipFillRectangle(g, brush, x, y, w, h);
+    } else {
+        let path = rounded_path(x, y, w, h, r);
+        GdipFillPath(g, brush, path);
+        GdipDeletePath(path);
+    }
+    GdipDeleteBrush(brush);
 }
 
 pub(crate) unsafe fn fill_round(g: *mut c_void, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
@@ -790,7 +831,9 @@ pub(crate) unsafe fn ellipsize(hdc: HDC, s: &str, size: i32, weight: i32, max_w:
 // Cover cache: decoded on a worker thread, rounded + masked there, disposed the
 // moment a card leaves the viewport.
 // ---------------------------------------------------------------------------
-pub(crate) const COVER_PX: i32 = 192;
+/// 封面源图边长：256px 单瓦片（沉浸页封面逻辑尺寸最高 240，150% DPI 下也不至于必糊）。
+/// 缓存上限 18 张 → 最坏约 4.7MB，仍在内存预算内。
+pub(crate) const COVER_PX: i32 = 256;
 
 
 // ---------------------------------------------------------------------------
@@ -845,7 +888,9 @@ pub(crate) unsafe fn mask_cover_ring(g: *mut c_void, x: f32, y: f32, size: f32,
     if size <= 2.0 { return; }
     GdipSetSmoothingMode(g, 4);
     GdipSetPixelOffsetMode(g, 4);
-    let pen = cached_pen(color, 2.0);
+    // 小封面（≤40px 行封面 / 头像）环宽收到 1.5px，减少对图像边缘的侵蚀
+    let width = if size <= 40.0 { 1.5 } else { 2.0 };
+    let pen = cached_pen(color, width);
     if !pen.is_null() {
         // 圆角连接：直角/弧段衔接处不会因 miter 拉出小尖点
         GdipSetPenLineJoin(pen, 2);
@@ -865,43 +910,6 @@ pub(crate) unsafe fn draw_cover_on(g: *mut c_void, img: *mut c_void, px: i32,
     blit_cover(g, img, px, x, y, size, radius);
     if ring != 0 {
         mask_cover_ring(g, x.round(), y.round(), size, radius, ring);
-    }
-}
-
-/// 绕自身中心旋转绘制封面。设计稿首页 Hero 封面 `transform:rotate(4deg)`。
-///
-/// 世界变换只作用于 GDI+，所以这里把 `SaveDC` 之类的 GDI 状态都放在变换之外，
-/// 并用 `GdipSaveGraphics` / `GdipRestoreGraphics` 成对收口——漏掉恢复会让
-/// 后面所有绘制（包括整页文字）都跟着转，这类 bug 极难定位。
-#[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn draw_cover_rotated(
-    g: *mut c_void, img: Option<*mut c_void>, px: i32,
-    x: f32, y: f32, size: f32, radius: f32, deg: f32,
-    fallback: (u32, u32), ring: u32,
-) {
-    if deg.abs() < 0.01 {
-        match img {
-            Some(i) => draw_cover_on(g, i, px, x, y, size, radius, ring),
-            None => fill_round_grad(g, x, y, size, size, radius, fallback.0, fallback.1),
-        }
-        return;
-    }
-    let mut st: u32 = 0;
-    let saved = GdipSaveGraphics(g, &mut st) == 0;
-    // 先平移到中心 → 旋转 → 平移回来，等价于绕中心转
-    let cx = x + size * 0.5;
-    let cy = y + size * 0.5;
-    GdipTranslateWorldTransform(g, cx, cy, 0);
-    GdipRotateWorldTransform(g, deg, 0);
-    GdipTranslateWorldTransform(g, -cx, -cy, 0);
-    match img {
-        Some(i) => draw_cover_on(g, i, px, x, y, size, radius, ring),
-        None => fill_round_grad(g, x, y, size, size, radius, fallback.0, fallback.1),
-    }
-    if saved {
-        GdipRestoreGraphics(g, st);
-    } else {
-        GdipResetWorldTransform(g);
     }
 }
 

@@ -9,11 +9,10 @@ use crate::render::gfx::{
     draw_icon, fill_round, fill_round_grad, fill_round_grad_v, label,
     label_num_center, label_num_right,
 };
-use crate::render::elevate::{elevate, Level};
 use crate::state::{PlayMode, State};
 use crate::theme::scale::*;
 use crate::theme::{
-    c_mute, c_text, g_accent, g_hover_bg, g_line, g_line2, g_mute,
+    c_mute, c_text, g_line, g_line2, g_mute,
     g_on_accent, g_text, g_text2,
 };
 use crate::ui::icons::Icon;
@@ -27,11 +26,11 @@ unsafe fn draw_bar_art(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
         let grad = s.tracks.get(cur)
             .map(|t| if t.album.is_empty() { cur % 8 } else { t.album_idx })
             .unwrap_or(0);
+        // 底栏底是上亮下暗的卡片渐变：遮罩环取渐变中点色，不再用平色 panel
         crate::ui::widgets::cover_or_gradient(g, s, cur, grad, cx, cy, cs, 8.0,
-                                              crate::theme::g_panel());
+                                              crate::theme::g_card_mid());
     } else {
-        let (g1, g2) = crate::theme::cover_grad(0);
-        fill_round_grad(g, cx, cy, cs, cs, 8.0, g1, g2);
+        fill_round(g, cx, cy, cs, cs, 8.0, crate::theme::g_cover_empty());
     }
 
     let tx = l.bar_text_x();
@@ -71,7 +70,8 @@ pub(crate) unsafe fn draw_bar_chrome(g: *mut c_void, hdc: HDC, s: &State, a: &Au
         let hot = s.hover_btn == id || s.pressed_btn == id;
         let on = s.play_mode != PlayMode::Loop;
         // 设计稿 `.ctr .tp{color:var(--t2)}`、`.tp.on{color:var(--accent)}`，悬停只变色
-        let col = if on { g_accent() } else if hot { g_text() } else { g_text2() };
+        let col = if on { crate::theme::g_accent_text() }
+                  else if hot { g_text() } else { g_text2() };
         let ic = match s.play_mode {
             PlayMode::Shuffle => Icon::Shuffle,
             PlayMode::Single => Icon::RepeatOne,
@@ -90,9 +90,11 @@ pub(crate) unsafe fn draw_bar_chrome(g: *mut c_void, hdc: HDC, s: &State, a: &Au
     // 播放键：46px 渐变实心圆 + 轻微投影，按下时有 0.97 → 1.0 的回弹缩放
     let ps = if s.pressed_btn == ids::PLAY { s.press_scale.clamp(0.9, 1.0) } else { 1.0 };
     let pr = 23.0 * ps;
-    elevate(g, pcx - pr, pcy - pr + 4.0, pr * 2.0, pr * 2.0, pr, Level::Card);
+    // 设计稿 `.ctr .play` 的紫色投影：跟随当前强调色的小面积强调投影
+    crate::render::elevate::elevate_accent(g, pcx - pr, pcy - pr + 4.0,
+                                           pr * 2.0, pr * 2.0, pr, 96);
     fill_round_grad(g, pcx - pr, pcy - pr, pr * 2.0, pr * 2.0, pr,
-                    g_accent(), crate::theme::ga(255, (0x9B, 0x6B, 0xFF)));
+                    crate::theme::g_accent_fill(), crate::theme::g_accent_fill2());
     draw_icon(g, hdc, if playing { Icon::Pause } else { Icon::Play },
               pcx + if playing { 0.0 } else { 1.0 }, pcy, 21.0 * ps, g_on_accent());
 
@@ -130,10 +132,14 @@ pub(crate) unsafe fn draw_bar_chrome(g: *mut c_void, hdc: HDC, s: &State, a: &Au
         { let (x, y) = l.list_btn_c(); (x, y, ids::QUEUE_POPUP, s.queue_open) },
         { let (x, y) = l.expand_btn_c(); (x, y, ids::IMM_EXPAND, false) },
     ] {
-        let hot = s.hover_btn == id || s.pressed_btn == id;
+        let hot = s.hover_btn == id;
+        let press = s.pressed_btn == id;
         // 设计稿 `.ib:hover{background:var(--hover);color:var(--t1)}`，`.ib.on` 只变强调色
-        if hot { fill_round(g, cx2 - 15.0, cy2 - 15.0, 30.0, 30.0, R_MD, g_hover_bg()); }
-        let col = if on { g_accent() } else if hot { g_text() } else if muted { g_text2() } else { g_mute() };
+        let fill = crate::ui::widgets::press_fill(hot, press);
+        if fill != 0 { fill_round(g, cx2 - 15.0, cy2 - 15.0, 30.0, 30.0, R_MD, fill); }
+        let col = if on { crate::theme::g_accent_text() }
+                  else if hot || press { g_text() }
+                  else if muted { g_text2() } else { g_mute() };
         let ic = match id {
             ids::VOL_BTN => if muted { Icon::Mute } else { Icon::Volume },
             ids::QUEUE_POPUP => Icon::Playlist,

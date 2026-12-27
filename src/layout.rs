@@ -252,6 +252,9 @@ impl Layout {
         if view == View::Queue {
             return self.queue_table_top();
         }
+        if matches!(view, View::Playlist(_) | View::PlaylistAdd(_)) {
+            return self.view_top() + PAD_TOP + self.pl_head_h();
+        }
         self.view_top() + PAD_TOP + self.head_h()
     }
     /// 表头下方行起点（表头 32 高）
@@ -282,68 +285,23 @@ impl Layout {
         let alx = ax + narrow + COL_GAP;
         (tx, ax, alx, self.content_right() - COL_PAD)
     }
-    /// 首页 Hero 卡
-    pub(crate) fn hero_rect(&self) -> RECT {
-        let top = self.view_top() + PAD_TOP + 50.0;
-        rect(self.content_left(), top, self.content_w(), 184.0)
-    }
-    /// Hero 卡内部几何��设计稿 `.hero{padding:0 30px}`、`.hero-cover{132x132}`。
-    ///
-    /// `scroll` 是首页整页滚动偏移：Hero 内部所有元素都随它平移，
-    /// 绘制与命中必须用同一个值，否则滚动后点按钮会点空。
-    pub(crate) fn hero_inner(&self, scroll: f32) -> HeroGeom {
-        let h = self.hero_rect();
-        let x = h.left as f32;
-        let y = h.top as f32 - scroll;
-        let w = (h.right - h.left) as f32;
-        let hh = (h.bottom - h.top) as f32;
-        let pad = 30.0;
-        // 封面贴右缘内 pad；文字区在它左边留 20（设计稿 `gap:20px`）
-        let cover = 132.0;
-        HeroGeom {
-            x,
-            y,
-            w,
-            h: hh,
-            pad,
-            cover,
-            cover_x: x + w - cover - pad,
-            cover_y: y + (hh - cover) * 0.5,
-            text_w: (w - pad * 2.0 - cover - 20.0).max(120.0),
-        }
-    }
-    /// 首页问候语中心 y
+    /// 首页标题中心 y（与其它列表页一致：不再有问候语 / Hero）
     pub(crate) fn home_hello_y(&self) -> f32 { self.view_top() + PAD_TOP + 17.0 }
-    /// 首页「全部歌曲」标题中心 y（设计稿 `.sectionhead margin:30px 0 14px`）
-    pub(crate) fn home_section_cy(&self) -> f32 { self.hero_rect().bottom as f32 + 41.0 }
-    /// 首页歌曲表头 y（Hero 之下）
+    /// 首页「全部歌曲」标题（与 `home_hello_y` 同一位置，点击进入完整歌曲页）
+    pub(crate) fn home_section_cy(&self) -> f32 { self.home_hello_y() }
+    /// 首页歌曲表头 y（页头之下，与全部歌曲页同构）
     pub(crate) fn home_table_top(&self) -> f32 {
-        self.hero_rect().bottom as f32 + 66.0
+        self.view_top() + PAD_TOP + self.head_h()
     }
     /// 首页歌曲行起点（表头之下）
     pub(crate) fn home_list_top(&self) -> f32 { self.home_table_top() + THEAD_H }
-
-    /// Hero 两个按钮的矩形：`i` = 0 播放/暂停、1 查看专辑。
-    ///
-    /// 宽度按设计稿 `padding:0 16px` + 图标 14 + `gap:7` + 文字实测（`playing`
-    /// 会改变第一个按钮的文案，进而改变宽度）。绘制与命中调用同一个函数，
-    /// 内部只用 `measure_w`，两条路径都不需要 HDC。
-    pub(crate) fn hero_btn(&self, i: usize, scroll: f32, playing: bool) -> RECT {
-        let g = self.hero_inner(scroll);
-        let play_txt = if playing { "暂停" } else { "播放" };
-        let x0 = g.x + g.pad;
-        if i == 0 {
-            rect(x0, g.y + 126.0, hero_btn_w(play_txt), 34.0)
-        } else {
-            rect(x0 + hero_btn_w(play_txt) + 10.0, g.y + 126.0,
-                 hero_btn_w("查看专辑"), 34.0)
-        }
+    /// 首页歌曲列表视口高度（只滚列表，标题与表头固定）
+    pub(crate) fn home_list_h(&self) -> f32 {
+        (self.main_y + self.main_h - 12.0 - self.home_list_top()).max(0.0)
     }
-    /// 首页整页滚动上限：问候 + Hero + 标题 + 表头 + 行 + 底部留白
+    /// 首页列表滚动上限（一页全是歌曲行）
     pub(crate) fn home_max_scroll(&self, rows: usize) -> f32 {
-        let content_h = (self.home_list_top() - self.view_top())
-            + rows as f32 * list_row_h() + 40.0;
-        (content_h - self.main_h).max(0.0)
+        (rows as f32 * list_row_h() - self.home_list_h()).max(0.0)
     }
 
     // -----------------------------------------------------------------------
@@ -592,6 +550,8 @@ impl Layout {
     // 搜索结果页
     // -----------------------------------------------------------------------
     /// 搜索页卡片列数：宽窗 4 列、常见 3 列、窄窗 2 列。
+    /// 搜索页正文顶部（标题区下方），结果分组从这里开始裁剪 / 滚动。
+    pub(crate) fn search_body_top(&self) -> f32 { self.view_top() + PAD_TOP + 72.0 }
     pub(crate) fn search_cols(&self) -> usize {
         let w = self.content_w();
         if w >= 860.0 { 4 } else if w >= 640.0 { 3 } else { 2 }
@@ -717,8 +677,20 @@ impl Layout {
     pub(crate) fn pl_new_btn(&self) -> RECT {
         rect(self.content_right() - 104.0, self.view_top() + PAD_TOP + 22.0, 104.0, 34.0)
     }
+    /// 歌单详情头在窄窗下改为两行：标题/统计占第一行，按钮组与筛选框占第二行。
+    /// 否则统计文字会撞上右侧按钮与 200 宽的筛选框（960 宽必现）。
+    pub(crate) fn pl_head_narrow(&self) -> bool { self.content_w() < 840.0 }
+    /// 歌单详情头高度：窄窗两行比标准页头高 48
+    pub(crate) fn pl_head_h(&self) -> f32 {
+        if self.pl_head_narrow() { self.head_h() + 48.0 } else { self.head_h() }
+    }
+    /// 歌单头按钮组顶边：窄窗下移到第二行
+    fn pl_btn_y(&self) -> f32 {
+        let row = if self.pl_head_narrow() { 66.0 } else { 24.0 };
+        self.view_top() + PAD_TOP + row
+    }
     pub(crate) fn pl_play_all_btn(&self) -> RECT {
-        rect(self.content_right() - 112.0, self.view_top() + PAD_TOP + 24.0, 112.0, 34.0)
+        rect(self.content_right() - 112.0, self.pl_btn_y(), 112.0, 34.0)
     }
     /// 歌单详情页「随机播放」
     pub(crate) fn pl_shuffle_btn(&self) -> RECT {
@@ -737,10 +709,22 @@ impl Layout {
     pub(crate) fn pl_title_box(&self) -> RECT {
         rect(self.content_left(), self.view_top() + PAD_TOP, 320.0, 34.0)
     }
-    /// 歌单详情页筛选输入框（与标题按钮行对齐，位于按钮组左侧）
+    /// 歌单详情页筛选输入框：宽窗贴在按钮组左侧；窄窗放到第二行左端。
     pub(crate) fn pl_filter_box(&self) -> RECT {
         let r = self.pl_rename_btn();
-        rect(r.left as f32 - 8.0 - 200.0, r.top as f32 + 2.0, 200.0, 30.0)
+        if self.pl_head_narrow() {
+            rect(self.content_left(), r.top as f32 + 2.0, 200.0, 30.0)
+        } else {
+            rect(r.left as f32 - 8.0 - 200.0, r.top as f32 + 2.0, 200.0, 30.0)
+        }
+    }
+    /// 歌单详情头左侧文字（标题 / 统计）的右边界：窄窗到内容右缘，宽窗让开筛选框。
+    pub(crate) fn pl_head_text_right(&self) -> f32 {
+        if self.pl_head_narrow() {
+            self.content_right()
+        } else {
+            self.pl_filter_box().left as f32 - 12.0
+        }
     }
     pub(crate) fn pl_rows_top(&self) -> f32 { self.view_top() + PAD_TOP + self.head_h() }
     pub(crate) fn pl_row_h(&self) -> f32 { card_row_h() }
@@ -755,9 +739,11 @@ impl Layout {
     pub(crate) fn pl_max_scroll(&self, n: usize) -> f32 {
         (n as f32 * self.pl_row_h() - self.pl_view_h()).max(0.0)
     }
+    /// 删除键：与行尾箭头同一位置（中心 = 右缘 - 18），悬停时替换箭头显示。
     pub(crate) fn pl_delete_btn(&self, i: usize) -> RECT {
         let r = self.pl_row(i);
-        rect(r.right as f32 - 36.0, r.top as f32 + 18.0, 26.0, 26.0)
+        let y = r.top as f32 + (self.pl_row_h() - 26.0) * 0.5;
+        rect(r.right as f32 - 18.0 - 13.0, y, 26.0, 26.0)
     }
 
     // -----------------------------------------------------------------------
@@ -954,20 +940,6 @@ pub(crate) fn rect(x: f32, y: f32, w: f32, h: f32) -> RECT {
     RECT { left: x as i32, top: y as i32, right: (x + w) as i32, bottom: (y + h) as i32 }
 }
 
-/// 首页 Hero 的内部几何。所有字段都由 `Layout::hero_inner` 一次算出，
-/// 绘制与命中都从这里取，禁止另外算一遍。
-pub(crate) struct HeroGeom {
-    pub(crate) x: f32,
-    pub(crate) y: f32,
-    pub(crate) w: f32,
-    pub(crate) h: f32,
-    pub(crate) pad: f32,
-    pub(crate) cover: f32,
-    pub(crate) cover_x: f32,
-    pub(crate) cover_y: f32,
-    pub(crate) text_w: f32,
-}
-
 /// 队列整页的列锚点，由 `Layout::queue_cols` 一次算出。
 pub(crate) struct QueueCols {
     pub(crate) drag_cx: f32,
@@ -981,19 +953,25 @@ pub(crate) struct QueueCols {
     pub(crate) rm_cx: f32,
 }
 
-/// Hero 按钮宽度：设计稿 `padding:0 16px` + 图标 14 + `gap:7px`。
+/// 按钮内容几何常量：`widgets::button` 与按钮宽度测量共用同一组数字，
+/// 避免"测量按图标 14 + gap 7、绘制按 14 + gap 6"错开 1–2px。
+pub(crate) const BTN_ICON: f32 = 14.0;
+pub(crate) const BTN_GAP: f32 = 6.0;
+/// 图标 + 间距占用的宽度（`widgets::button_content` 的总宽就是 文字宽 + 这个值）
+pub(crate) const BTN_ICON_GAP: f32 = BTN_ICON + BTN_GAP;
+pub(crate) const BTN_PAD_X_LG: f32 = 20.0;
+
+/// 胶囊按钮宽度：`padding + 图标 + gap + 实测文字 + padding`。
 /// 文字宽度必须实测，否则「播放」和「查看专辑」共用一个宽度必然有一个偏。
-pub(crate) fn hero_btn_w(text: &str) -> f32 {
+pub(crate) fn btn_w(text: &str, pad_x: f32) -> f32 {
     let tw = crate::render::gfx::measure_w(text, crate::theme::scale::F_SM,
                                           crate::theme::scale::W_BOLD);
-    (16.0 + 14.0 + 7.0 + tw + 16.0).max(72.0)
+    (pad_x + BTN_ICON_GAP + tw + pad_x).max(72.0)
 }
 
-/// 详情页按钮宽度：设计稿 `padding:0 20px` + 图标 16 + `gap:8px` + 12px 文字。
+/// 详情页按钮宽度：设计稿 `padding:0 20px` + 图标 14 + `gap` + 实测文字。
 pub(crate) fn detail_btn_w(text: &str) -> f32 {
-    let tw = crate::render::gfx::measure_w(text, crate::theme::scale::F_SM,
-                                          crate::theme::scale::W_BOLD);
-    (20.0 + 16.0 + 8.0 + tw + 20.0).max(84.0)
+    btn_w(text, BTN_PAD_X_LG).max(84.0)
 }
 
 pub(crate) fn rect_hit(r: &RECT, x: f32, y: f32) -> bool {
@@ -1115,6 +1093,65 @@ mod tests {
         }
     }
 
+    /// 歌单详情头在窄窗与宽窗下都不重叠：筛选框与按钮组按行分隔，文字区右界
+    /// 留足空间，表格头落在按钮组下方。
+    #[test]
+    fn playlist_header_fits_at_narrow_and_wide_windows() {
+        for w in [960.0, 1200.0, 1600.0] {
+            let l = Layout::new(w, 800.0);
+            let f = l.pl_filter_box();
+            let r = l.pl_rename_btn();
+            let p = l.pl_play_all_btn();
+            // 筛选框在内容区内
+            assert!(f.left as f32 >= l.content_left(), "w={w} filter leaves left");
+            assert!(f.right as f32 <= l.content_right(), "w={w} filter leaves right");
+            // 按钮按 随机 → 添加 → 重命名 → 播放全部 排开
+            let s = l.pl_shuffle_btn();
+            let a = l.pl_add_btn();
+            assert!(r.right <= a.left && a.right <= s.left && s.right <= p.left, "w={w} buttons overlap");
+            assert!(p.right as f32 <= l.content_right(), "w={w} buttons leave content");
+            // 筛选框不与按钮重叠：窄窗与按钮同在第二行但靠左，宽窗在按钮组左侧
+            if l.pl_head_narrow() {
+                assert!(f.right < r.left, "w={w} narrow filter overlaps buttons");
+                assert!(f.top >= r.top && f.bottom <= r.bottom,
+                        "w={w} narrow filter must sit on the button row");
+            } else {
+                assert!(f.right <= r.left, "w={w} filter overlaps buttons");
+            }
+            // 文字区至少留出 220
+            let tr = l.pl_head_text_right();
+            assert!(tr - l.content_left() >= 220.0, "w={w} text area too narrow: {}", tr - l.content_left());
+            // 表格头在按钮组之下且留出空隙
+            let table = l.table_top(View::Playlist(0));
+            assert!(table >= p.bottom as f32 + 16.0, "w={w} table too close to buttons");
+            assert!(table >= f.top as f32 - 14.0);
+            // 添加页与详情页共用同一页头高度
+            assert_eq!(l.table_top(View::PlaylistAdd(0)), table);
+        }
+    }
+
+    /// 删除键与行尾箭头共用同一位置，不会两个图标叠在一起。
+    #[test]
+    fn playlist_delete_btn_replaces_the_chevron() {
+        for w in [960.0, 1200.0] {
+            let l = Layout::new(w, 800.0);
+            for i in 0..3 {
+                let d = l.pl_delete_btn(i);
+                let r = l.pl_row(i);
+                assert!((d.left + d.right) as f32 * 0.5 == r.right as f32 - 18.0);
+                assert!(d.top >= r.top && d.bottom <= r.bottom);
+            }
+        }
+    }
+
+    /// 按钮宽度测量与绘制共用同一组常量（图标 14 + gap 6）。
+    #[test]
+    fn button_geometry_constants_are_shared() {
+        assert_eq!(BTN_ICON + BTN_GAP, BTN_ICON_GAP);
+        assert_eq!(BTN_ICON_GAP, 20.0);
+        assert_eq!(BTN_PAD_X_LG, 20.0);
+    }
+
     /// 顶栏从窗口顶部开始，不能加 main_y；否则按钮/搜索框会掉到内容区上。
     #[test]
     fn topbar_controls_stay_inside_the_topbar() {
@@ -1126,8 +1163,9 @@ mod tests {
         let s = l.search_box();
         assert!(s.top >= 0 && s.bottom <= TOPBAR_H as i32, "search box out of topbar");
         assert!(s.left as f32 >= l.main_x);
-        // 首页 Hero 必须在问候语下方、歌曲表头在 Hero 下方
-        assert!(l.hero_rect().top as f32 > l.home_hello_y());
-        assert!(l.home_table_top() > l.hero_rect().bottom as f32);
+        // 首页直接是全部歌曲列表：标题在表头上方，表头与行按列表页同构
+        assert!(l.home_table_top() > l.home_hello_y());
+        assert!(l.home_list_top() > l.home_table_top());
+        assert!(l.home_list_h() > 0.0);
     }
 }
