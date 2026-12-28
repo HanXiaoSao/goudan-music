@@ -242,6 +242,8 @@ pub(crate) struct State {
     pub(crate) ctx: Option<(usize, f32, f32)>,
     /// 菜单类型：歌曲右键 / 选歌单。共用同一套弹层与命中。
     pub(crate) ctx_kind: CtxKind,
+    /// 加入歌单弹层的目标曲目：`Some(ti)` 只加这一首；`None` 加当前列表整组（详情页按钮）。
+    pub(crate) ctx_target: Option<usize>,
     /// 菜单里悬停的项序号（0..=n）
     pub(crate) hover_ctx: Option<usize>,
     /// 1..4 导航项（全部歌曲 / 歌手 / 专辑 / 歌单），6 = 设置，7 = 播放队列，0 = 无
@@ -512,7 +514,7 @@ impl State {
             scroll_hover: false, scroll_drag: None, hover_prog: false, tip_x: 0.0, tip_y: 0.0,
             hover_row: None, hover_nav: 0, hover_btn: 0, hover_search_artist: None,
             hover_search_album: None, hover_pl: None, hover_side_pl: None, renaming: None,
-            ctx: None, ctx_kind: Default::default(), hover_ctx: None,
+            ctx: None, ctx_kind: Default::default(), ctx_target: None, hover_ctx: None,
             queue: Vec::new(), shuffle: Vec::new(), shuffle_pos: 0, play_mode: PlayMode::Loop,
             folder_filter: None, search_input: String::new(), search_query: String::new(),
             search_terms: Vec::new(), search_hits: Vec::new(), search_artist_hits: Vec::new(),
@@ -668,33 +670,6 @@ impl State {
     /// 数值 OSD（音量 / 进度等）：停留 1.2 秒。
     pub(crate) fn osd(&mut self, msg: impl Into<String>) {
         self.toast_msg(msg, 1200);
-    }
-
-    /// 按曲目断点续播：只记住有意义的中间位置；接近片尾的记录直接清掉。
-    pub(crate) fn remember_position(&mut self, path: &str, ms: u64, duration: u32) {
-        if path.is_empty() { return; }
-        const MAX_POS: usize = 200;
-        let end = duration as u64 * 1000;
-        let keep = ms >= 3000 && (end == 0 || ms + 2000 < end);
-        if !keep {
-            self.cfg.positions.retain(|p| p.path != path);
-            return;
-        }
-        if let Some(e) = self.cfg.positions.iter_mut().find(|p| p.path == path) {
-            e.ms = ms;
-        } else {
-            if self.cfg.positions.len() >= MAX_POS {
-                self.cfg.positions.remove(0);
-            }
-            self.cfg.positions.push(crate::config::TrackPos { path: path.to_string(), ms });
-        }
-    }
-
-    /// 取某首歌已保存的续播位置；无效或太靠近开头/结尾时返回 0。
-    pub(crate) fn saved_position(&self, path: &str, duration: u32) -> u64 {
-        let Some(p) = self.cfg.positions.iter().find(|p| p.path == path) else { return 0 };
-        let end = duration as u64 * 1000;
-        if p.ms < 3000 || (end > 0 && p.ms + 2000 >= end) { 0 } else { p.ms }
     }
 
     /// 记一次播放：只改内存，落盘交给退出时已有的 `cfg.save()`。

@@ -1,11 +1,11 @@
 //! 侧栏：品牌 + 导航（首页/歌手/专辑/播放队列）+ 歌单列表（可折叠）+ 文件夹（可折叠）。
 //!
-//! 设计稿风格：深色侧栏底、选中项 active 底 + accent 图标、行高 36。
-//! 纯文字 + 系统图标字体，无彩色圆点。
+//! 原型 v2：side 底、选中项 active 底 + accent 图标（无左侧竖条）、行高 36；
+//! 歌单行 34、8px 粉彩圆点；折叠头「歌单」+ 右侧「＋」。
 use winapi::ctypes::c_void;
 use winapi::shared::windef::{HDC, RECT};
 use crate::render::gfx::{draw_icon, fill_round, label, text_center_y, text_w};
-use crate::layout::{rect_hit, Layout};
+use crate::layout::{rect, rect_hit, Layout};
 use crate::state::{State, View};
 use crate::theme::scale::*;
 use crate::theme::{
@@ -36,11 +36,11 @@ fn fold_slots(total: usize, cap: usize) -> (usize, usize) {
     }
 }
 
-/// 组内一行：图标 + 文字 + 可选计数/副标题，右侧可选小箭头。
+/// 组内一行：图标 / 圆点 + 文字 + 可选计数，右侧额外区域由调用方处理。
 #[allow(clippy::too_many_arguments)]
 unsafe fn side_row(
     g: *mut c_void, hdc: HDC, r: RECT, icon: Option<Icon>, dot: Option<(u8, u8, u8)>,
-    title: &str, meta: &str, active: bool, hover: bool, show_chevron: bool,
+    title: &str, meta: &str, active: bool, hover: bool,
     fs: i32, icon_sz: f32, meta_fs: i32,
 ) {
     let (x, y) = (r.left as f32, r.top as f32);
@@ -52,17 +52,21 @@ unsafe fn side_row(
         if fill != 0 { fill_round(g, x, y, w, h, R_MD, fill); }
     }
     let cy = y + h * 0.5;
-    if active {
-        fill_round(g, x + 2.0, cy - 8.0, 3.0, 16.0, 1.5, g_accent());
-    }
-    // 设计稿 `.nav{padding:0 12px;gap:12px}`：图标 16 在 12..28，文字从 12+16+12 = 40 起
-    let tx = if icon.is_some() || dot.is_some() { x + 40.0 } else { x + 12.0 };
+    // 几何（原型 v2）：nav `padding:0 12;gap:12;icon 16` → 文字 x+40；
+    // `.pl{padding:0 12;gap:10}`：圆点 8 → 文字 x+30，文件夹 icon 15 → 文字 x+37。
+    let tx = if icon.is_some() {
+        x + 12.0 + icon_sz + if fs >= F_MD { 12.0 } else { 10.0 }
+    } else if dot.is_some() {
+        x + 12.0 + 8.0 + 10.0
+    } else {
+        x + 12.0
+    };
     if let Some(ic) = icon {
         draw_icon(g, hdc, ic, x + 12.0 + icon_sz * 0.5, cy, icon_sz,
-                  if active { crate::theme::g_accent_text() } else { g_mute() });
+                  if active { g_accent() } else { g_mute() });
     }
     if let Some((tr, tg, tb)) = dot {
-        fill_round(g, x + 15.5, cy - 4.5, 9.0, 9.0, 4.5, crate::theme::argb(255, tr, tg, tb));
+        fill_round(g, x + 12.0, cy - 4.0, 8.0, 8.0, 4.0, crate::theme::argb(255, tr, tg, tb));
     }
     let avail = (x + w - tx - if meta.is_empty() { 10.0 } else { 52.0 }).max(20.0);
     label(hdc, title, tx, cy, avail,
@@ -72,8 +76,33 @@ unsafe fn side_row(
         let mw = text_w(hdc, meta, meta_fs, W_REG) as f32;
         text_center_y(hdc, meta, x + w - 12.0 - mw, cy, c_mute(), meta_fs, W_REG);
     }
-    if show_chevron {
-        draw_icon(g, hdc, Icon::ChevronRight, x + w - 14.0, cy, 12.0, g_mute());
+}
+
+/// 折叠头（`.fold-head`：26 高、padding 6px 10px、gap 6、10/600 t3；箭头 12、文字 +28）。
+#[allow(clippy::too_many_arguments)]
+unsafe fn fold_head(g: *mut c_void, hdc: HDC, r: RECT, open: bool, title: &str,
+                    hot: bool, plus_hot: bool, has_plus: bool) {
+    let (x, y) = (r.left as f32, r.top as f32);
+    let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+    if hot && !plus_hot {
+        let fill = widgets::hover_fill(true);
+        if fill != 0 { fill_round(g, x, y, w, h, R_SM, fill); }
+    }
+    let cy = y + h * 0.5;
+    draw_icon(g, hdc, if open { Icon::ChevronDown } else { Icon::ChevronRight },
+              x + 10.0 + 6.0, cy, 12.0, if hot { g_text() } else { g_mute() });
+    label(hdc, title, x + 28.0, cy, 120.0, c_mute(), F_10, W_SEMI);
+    if has_plus {
+        let pr = rect(x + w - 10.0 - 22.0, y + (h - 22.0) * 0.5, 22.0, 22.0);
+        if plus_hot {
+            let fill = widgets::hover_fill(true);
+            if fill != 0 {
+                fill_round(g, pr.left as f32, pr.top as f32, 22.0, 22.0, R_SM, fill);
+            }
+        }
+        draw_icon(g, hdc, Icon::Plus, (pr.left + pr.right) as f32 * 0.5,
+                  (pr.top + pr.bottom) as f32 * 0.5, 12.0,
+                  if plus_hot { g_text() } else { g_mute() });
     }
 }
 
@@ -82,72 +111,43 @@ pub(crate) unsafe fn draw_sidebar(g: *mut c_void, hdc: HDC, s: &State, l: &Layou
     fill_round(g, l.side_x, l.side_y, l.side_w, l.side_h, 0.0, g_side());
     fill_round(g, l.side_x + l.side_w - 1.0, l.side_y, 1.0, l.side_h, 0.0, g_line());
 
-    // 品牌：渐变方形 Logo + 名称 + 副标题（设计稿 `.logo` 带强调色投影）
+    // 品牌：渐变方形 Logo 34 r10 + 名称 15/700 + 副标题 10/t3（原型 v2 无彩色投影）
     let b = l.side_brand();
     let (bx, by) = (b.left as f32, b.top as f32);
-    crate::render::elevate::elevate_accent(g, bx, by + 3.0, 34.0, 34.0, 10.0, 84);
-    crate::render::gfx::fill_round_grad(g, bx, by, 34.0, 34.0, 10.0,
+    crate::render::gfx::fill_round_grad(g, bx, by, 34.0, 34.0, R_MENU,
         crate::theme::g_accent(), crate::theme::g_accent2());
-    draw_icon(g, hdc, Icon::Disc, bx + 17.0, by + 17.0, 19.0,
+    draw_icon(g, hdc, Icon::Disc, bx + 17.0, by + 17.0, 18.0,
               crate::theme::g_on_accent());
     text_center_y(hdc, "狗蛋音乐", bx + 45.0, by + 11.0, c_text(), F_LG + 1, W_BOLD);
-    text_center_y(hdc, "GOUDANMUSIC · 内存很狠", bx + 45.0, by + 26.0, c_mute(), F_10, W_REG);
+    text_center_y(hdc, "GOUDANMUSIC", bx + 45.0, by + 26.0, c_mute(), F_10, W_REG);
 
-    // 分组标签：设计稿 `.navgroup{padding:0 12px;margin:14px 0 8px}`
+    // 分组标签：`padding:0 12;margin:14px 0 6px`
     label(hdc, "发现", l.side_x + 26.0, l.side_y + 99.0, 80.0, c_mute(), F_10, W_SEMI);
 
-    // 主导航 4 项
+    // 主导航 4 项（36 高）
     let icons_arr = [Icon::Home, Icon::Person, Icon::Disc, Icon::Playlist];
     let names = ["首页", "歌手", "专辑", "播放队列"];
     for i in 0..4 {
         let r = l.nav_rect(i);
         let meta = if i == 3 { format!("{}", s.queue_display().len()) } else { String::new() };
         side_row(g, hdc, r, Some(icons_arr[i]), None, names[i], &meta,
-                 nav_active(s, i), s.hover_nav == i as u8 + 1, false,
+                 nav_active(s, i), s.hover_nav == i as u8 + 1,
                  F_MD, 16.0, F_XS);
     }
 
-    // 歌单折叠头
+    // 歌单折叠头（「歌单」+ 右侧「＋」新建）
     let ph = l.playlist_head_rect();
-    let ph_hot = s.hover_btn == ids::PLAYLISTS_FOLD;
-    let (px, py) = (ph.left as f32, ph.top as f32);
-    let (pw, phh) = ((ph.right - ph.left) as f32, (ph.bottom - ph.top) as f32);
-    if ph_hot {
-        let fill = widgets::hover_fill(true);
-        if fill != 0 { fill_round(g, px, py, pw, phh, 6.0, fill); }
-    }
-    let pcy = py + phh * 0.5;
-    // 设计稿 `.fold-head{padding:6px 12px;gap:6px}`：箭头 12 在 12..24，文字从 12+12+6 = 30 起
-    draw_icon(g, hdc, if s.cfg.playlists_open { Icon::ChevronDown } else { Icon::ChevronRight },
-              px + 12.0 + 6.0, pcy, 12.0, g_mute());
-    label(hdc, "歌单列表", px + 30.0, pcy, 120.0, c_mute(), F_10, W_SEMI);
-    // 查看全部歌单（进入歌单总览）：折叠头右侧小箭头
-    let all_hot = s.hover_btn == ids::PLAYLISTS_ALL || s.hover_btn == ids::SIDEBAR_MORE;
-    if all_hot {
-        let fill = widgets::hover_fill(true);
-        if fill != 0 {
-            fill_round(g, ph.right as f32 - 54.0, py + 3.0, 24.0, 26.0, 6.0, fill);
-        }
-    }
-    draw_icon(g, hdc, Icon::ChevronRight, ph.right as f32 - 42.0, pcy, 12.0,
-              if all_hot { g_text() } else { g_mute() });
-    // 新建歌单：折叠头右缘的小「＋」（否则没有歌单时无法创建）
+    let ph_hot = s.hover_btn == ids::PLAYLISTS_FOLD || s.hover_btn == ids::PLAYLISTS_ALL;
     let plus_hot = s.hover_btn == ids::PL_NEW;
-    if plus_hot {
-        let fill = widgets::hover_fill(true);
-        if fill != 0 {
-            fill_round(g, ph.right as f32 - 28.0, py + 3.0, 24.0, 26.0, 6.0, fill);
-        }
-    }
-    draw_icon(g, hdc, Icon::Plus, ph.right as f32 - 16.0, pcy, 13.0,
-              if plus_hot { g_text() } else { g_mute() });
+    fold_head(g, hdc, ph, s.cfg.playlists_open, "歌单", ph_hot, plus_hot, true);
 
     if s.cfg.playlists_open {
         let cap = l.playlist_rows_capacity();
         let total = s.cfg.playlists.len();
         let (shown, more) = fold_slots(total, cap);
         if total == 0 {
-            label(hdc, "还没有歌单", px + 22.0, ph.bottom as f32 + 18.0, 150.0, c_mute(), F_XS, W_REG);
+            label(hdc, "还没有歌单", ph.left as f32 + 30.0, ph.bottom as f32 + 18.0, 150.0,
+                  c_mute(), F_XS, W_REG);
         }
         for i in 0..shown {
             let r = l.playlist_row(i);
@@ -156,7 +156,7 @@ pub(crate) unsafe fn draw_sidebar(g: *mut c_void, hdc: HDC, s: &State, l: &Layou
             let cnt = pl.tracks.len().to_string();
             let active = matches!(s.view, View::Playlist(pi) | View::PlaylistAdd(pi) if pi == i);
             side_row(g, hdc, r, None, Some(crate::theme::playlist_tone(pl.tone)),
-                     &pl.name, &cnt, active, hover, false, F_SM, 15.0, F_10);
+                     &pl.name, &cnt, active, hover, F_SM, 8.0, F_10);
         }
         if more > 0 {
             let r = l.playlist_row(shown);
@@ -165,25 +165,15 @@ pub(crate) unsafe fn draw_sidebar(g: *mut c_void, hdc: HDC, s: &State, l: &Layou
             let hot = s.hover_btn == ids::SIDEBAR_MORE;
             let fill = widgets::hover_fill(hot);
             if fill != 0 { fill_round(g, x0, y0, w0, h0, R_MD, fill); }
-            label(hdc, &format!("还有 {more} 个歌单…"), x0 + 12.0, y0 + h0 * 0.5,
-                  w0 - 24.0, c_mute(), F_XS, W_REG);
+            label(hdc, &format!("还有 {more} 个歌单…"), x0 + 30.0, y0 + h0 * 0.5,
+                  w0 - 40.0, c_mute(), F_XS, W_REG);
         }
     }
 
     // 文件夹折叠头
     let fh = l.folder_head_rect_at(s.cfg.playlists_open, s.cfg.playlists.len());
     let fh_hot = s.hover_btn == ids::FOLDERS_FOLD;
-    let (fx, fy) = (fh.left as f32, fh.top as f32);
-    if fh_hot {
-        let fill = widgets::hover_fill(true);
-        if fill != 0 {
-            fill_round(g, fx, fy, (fh.right - fh.left) as f32, (fh.bottom - fh.top) as f32, 6.0, fill);
-        }
-    }
-    let fcy = fy + (fh.bottom - fh.top) as f32 * 0.5;
-    draw_icon(g, hdc, if s.cfg.folders_open { Icon::ChevronDown } else { Icon::ChevronRight },
-              fx + 12.0 + 6.0, fcy, 12.0, g_mute());
-    label(hdc, "文件夹", fx + 30.0, fcy, 120.0, c_mute(), F_10, W_SEMI);
+    fold_head(g, hdc, fh, s.cfg.folders_open, "文件夹", fh_hot, false, false);
 
     if s.cfg.folders_open {
         let cap = l.folder_rows_capacity_at(fh);
@@ -193,15 +183,14 @@ pub(crate) unsafe fn draw_sidebar(g: *mut c_void, hdc: HDC, s: &State, l: &Layou
             let r = l.folder_row_at(fh, i);
             let active = s.folder_filter.as_deref() == Some(dir.as_str());
             let hover = s.hover_nav_folder == Some(i);
-            // 设计稿文件夹行右侧带曲目数 `.pl .n`
             let count = tracks.len().to_string();
-            side_row(g, hdc, r, Some(Icon::Folder), None, name, &count, active, hover, false,
+            side_row(g, hdc, r, Some(Icon::Folder), None, name, &count, active, hover,
                      F_SM, 15.0, F_10);
         }
         if more > 0 {
             let r = l.folder_row_at(fh, shown);
-            label(hdc, &format!("还有 {more} 个文件夹…"), r.left as f32 + 40.0,
-                  (r.top + r.bottom) as f32 * 0.5, (r.right - r.left - 52) as f32,
+            label(hdc, &format!("还有 {more} 个文件夹…"), r.left as f32 + 37.0,
+                  (r.top + r.bottom) as f32 * 0.5, (r.right - r.left - 49) as f32,
                   c_mute(), F_XS, W_REG);
         }
     }
@@ -215,12 +204,12 @@ pub(crate) fn hit(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) {
     if rect_hit(&ph, x, y) {
         let rel = x - ph.left as f32;
         let w = (ph.right - ph.left) as f32;
-        if rel >= w - 30.0 {
+        if rel >= w - 34.0 {
             h.btn = ids::PL_NEW;
-        } else if rel >= w - 58.0 {
-            h.btn = ids::PLAYLISTS_ALL;
-        } else {
+        } else if rel < 24.0 {
             h.btn = ids::PLAYLISTS_FOLD;
+        } else {
+            h.btn = ids::PLAYLISTS_ALL;
         }
     }
     if s.cfg.playlists_open {

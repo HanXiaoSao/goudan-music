@@ -3,10 +3,10 @@ use winapi::ctypes::c_void;
 use winapi::shared::windef::HDC;
 
 use crate::layout::{rect, rect_hit, Layout, list_row_h, queue_row_h, card_row_h};
-use crate::render::gfx::{draw_icon, fill_round, text_center_y};
+use crate::render::gfx::{draw_icon, fill_round};
 use crate::state::{State, View};
 use crate::theme::scale::*;
-use crate::theme::{c_mute, c_text, g_text2, ga, th};
+use crate::theme::{c_mute, g_text2};
 use crate::ui::icons::Icon;
 use crate::ui::ids;
 use crate::ui::{library, widgets, Hit};
@@ -16,7 +16,7 @@ pub(crate) use crate::ui::playlists::draw_playlists;
 pub(crate) use crate::ui::search::draw_search;
 pub(crate) use crate::ui::settings::hit_settings;
 
-/// 搜索结果页的库头控制行：只画一个「播放全部」按钮。
+/// 搜索结果页的库头控制行：「播放全部」主按钮（无结果时禁用）。
 pub(crate) unsafe fn draw_header_controls(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let pb = l.play_all_btn();
     widgets::button_ex(g, hdc, pb, widgets::ButtonKind::Primary, "播放全部",
@@ -52,12 +52,14 @@ unsafe fn draw_playlist_detail(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) 
     crate::ui::playlists::draw_playlist_detail(g, hdc, s, l);
 }
 
-/// 全部歌曲页：标题 + 播放全部 + 歌曲表。
+/// 全部歌曲页：标题 + 引导语 + 播放全部 + 歌曲表（与首页同构）。
 unsafe fn draw_all_songs(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let x = l.content_left();
 
-    widgets::title_with_meta(hdc, x, l.view_top() + crate::layout::PAD_TOP + 17.0, "全部歌曲",
-                             &format!("{} 首歌", s.alive_count()), l.content_w());
+    widgets::title_with_meta(hdc, x, l.view_title_y(), "全部歌曲",
+                             &format!("{} 首", s.alive_count()), l.content_w() - 200.0);
+    let lead = format!("本地音乐库 · 共 {} 首歌曲", s.alive_count());
+    crate::render::gfx::label(hdc, &lead, x, l.view_lead_y(), l.content_w(), c_mute(), F_SM, W_REG);
 
     // 播放全部（空曲库时禁用）
     let pb = l.play_all_btn();
@@ -65,32 +67,45 @@ unsafe fn draw_all_songs(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
                     Some(Icon::Play), s.hover_btn == ids::PLAY_ALL,
                     s.pressed_btn == ids::PLAY_ALL, s.has_visible());
 
-    let table_top = l.table_top(View::AllSongs);
-    let view_h = l.list_view_h(View::AllSongs);
+    let table_top = l.home_table_top();
+    let view_h = l.home_list_h();
     library::draw_song_table(g, hdc, s, l, table_top, view_h, list_row_h(),
-        &s.order, false, None, "还没有音乐，点左下角「设置」添加文件夹");
+        &s.order, false, None, Icon::Music, "还没有音乐，点左下角「设置」添加文件夹");
     draw_locate(g, hdc, s, l);
 }
 
-/// 空态：图标 + 结论 + 下一步。
+/// 空态块（原型 v2 `.empty`）：44px panel2 圆角盒 + 图标 20 + 12/t3 文案，居中于 `cy`。
+pub(crate) unsafe fn draw_empty_at(
+    g: *mut c_void, hdc: HDC, cx: f32, cy: f32, icon: Icon, line: &str,
+) {
+    let top = cy - 36.5;
+    fill_round(g, cx - 22.0, top, 44.0, 44.0, R_LG, crate::theme::g_panel2());
+    draw_icon(g, hdc, icon, cx, top + 22.0, 20.0, crate::theme::g_mute());
+    let tw = crate::render::gfx::text_w(hdc, line, F_SM, W_REG) as f32;
+    crate::render::gfx::text_center_y(hdc, line, cx - tw * 0.5, top + 44.0 + 12.0 + 8.5,
+                                      c_mute(), F_SM, W_REG);
+}
+
+/// 空态：图标 + 结论（原型 v2 `.empty`）；曲库为空时附「添加音乐文件夹」主按钮。
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn draw_empty_state(g: *mut c_void, hdc: HDC, s: &State, l: &Layout,
-                                      title: &str, hint: &str, show_add: bool) {
+                                      icon: Icon, line: &str, show_add: bool) {
     let mid = l.main_y + l.main_h * 0.5;
     let cx = l.main_x + l.main_w * 0.5;
-    let (ctop, ch) = if show_add { (mid - 150.0, 290.0) } else { (mid - 132.0, 208.0) };
-    widgets::card(g, cx - 185.0, ctop, 370.0, ch, R_2XL);
-    fill_round(g, cx - 34.0, mid - 126.0, 68.0, 68.0, 34.0, ga(th().chip_a, th().t1));
-    draw_icon(g, hdc, Icon::Music, cx, mid - 92.0, 28.0, g_text2());
-    let tw = crate::render::gfx::text_w(hdc, title, F_3XL, W_SEMI) as f32;
-    text_center_y(hdc, title, cx - tw * 0.5, mid - 46.0, c_text(), F_3XL, W_SEMI);
-    let th = crate::render::gfx::text_w(hdc, hint, F_SM, W_REG) as f32;
-    text_center_y(hdc, hint, cx - th * 0.5, mid - 18.0, c_mute(), F_SM, W_REG);
-    if !show_add { return; }
-    let b = l.empty_add_btn();
-    widgets::button(g, hdc, b, widgets::ButtonKind::Primary, "添加音乐文件夹",
-                    Some(Icon::Plus), s.hover_btn == ids::ADD_FOLDER,
-                    s.pressed_btn == ids::ADD_FOLDER);
+    if show_add {
+        let top = mid - 58.0;
+        fill_round(g, cx - 22.0, top, 44.0, 44.0, R_LG, crate::theme::g_panel2());
+        draw_icon(g, hdc, icon, cx, top + 22.0, 20.0, crate::theme::g_mute());
+        let tw = crate::render::gfx::text_w(hdc, line, F_SM, W_REG) as f32;
+        crate::render::gfx::text_center_y(hdc, line, cx - tw * 0.5, top + 44.0 + 12.0 + 8.5,
+                                          c_mute(), F_SM, W_REG);
+        let b = l.empty_add_btn();
+        widgets::button(g, hdc, b, widgets::ButtonKind::Primary, "添加音乐文件夹",
+                        Some(Icon::Plus), s.hover_btn == ids::ADD_FOLDER,
+                        s.pressed_btn == ids::ADD_FOLDER);
+    } else {
+        draw_empty_at(g, hdc, cx, mid, icon, line);
+    }
 }
 
 
@@ -102,10 +117,12 @@ pub(crate) unsafe fn draw_locate(g: *mut c_void, hdc: HDC, s: &State, l: &Layout
     let by = b.top as f32;
     let hot = s.hover_btn == ids::LOCATE;
     let press = s.pressed_btn == ids::LOCATE;
-    fill_round(g, bx, by, 34.0, 34.0, 17.0,
-               if press { ga(200, th().accent) } else if hot { ga(255, th().accent) } else { ga(255, th().panel) });
+    fill_round(g, bx, by, 34.0, 34.0, 17.0, crate::theme::g_panel());
+    let fill = widgets::press_fill(hot, press);
+    if fill != 0 { fill_round(g, bx, by, 34.0, 34.0, 17.0, fill); }
+    widgets::stroke_round(g, bx, by, 34.0, 34.0, 17.0, crate::theme::g_line2());
     draw_icon(g, hdc, Icon::Locate, bx + 17.0, by + 17.0, 16.0,
-              if hot { ga(255, th().on_accent) } else { g_text2() });
+              if hot || press { crate::theme::g_text() } else { g_text2() });
 }
 
 /// 定位当前播放：把当前行滚到视口中部。
@@ -132,9 +149,12 @@ pub(crate) fn hit_toolbar(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) ->
         return false;
     }
     if s.view == View::Library {
+        // 首页标题：点击进入完整歌曲页；页头「歌手」次按钮进入歌手页
         let cy = l.home_section_cy();
-        let r = rect(l.content_left(), cy - 16.0, 180.0, 32.0);
+        let r = rect(l.content_left(), cy - 16.0, 220.0, 32.0);
         if rect_hit(&r, x, y) { h.btn = ids::ALL_SONGS_BTN; return true; }
+        if rect_hit(&l.home_artists_btn(), x, y) { h.btn = ids::HOME_ARTISTS; return true; }
+        return false;
     }
     if matches!(s.view, View::Playlist(_)) {
         let has_tracks = !s.order.is_empty();
@@ -166,7 +186,11 @@ pub(crate) fn hit_mode(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -> bo
         return false;
     }
     if s.view == View::Library {
-        // 首页已无 Hero 栏，没有 Hero 按钮可点
+        // 首页页头「播放全部」主按钮
+        if s.has_visible() && rect_hit(&l.play_all_btn(), x, y) {
+            h.btn = ids::PLAY_ALL;
+            return true;
+        }
         return false;
     }
     if matches!(s.view, View::Artist(_) | View::Album(_)) {
@@ -254,11 +278,11 @@ pub(crate) fn scroll_bar(s: &State, l: &Layout) -> Option<(bool, crate::ui::scro
         let view_h = (v.bottom - v.top) as f32;
         let max = crate::ui::settings::max_scroll(s, l);
         let content = crate::ui::settings::content_height(s, l);
-        return crate::ui::scroll::geom(l.main_x + l.main_w - 6.0, top, view_h,
+        return crate::ui::scroll::geom(l.main_x + l.main_w - 8.0, top, view_h,
                                        s.scroll_list.clamp(0.0, max), max, content)
             .map(|g| (false, g));
     }
-    let track_x = l.main_x + l.main_w - 6.0;
+    let track_x = l.main_x + l.main_w - 8.0;
     let (top, view_h, content): (f32, f32, f32) = if !s.search_query.is_empty() {
         let sl = l.search_layout(s.search_artist_hits.len(),
                                  s.search_album_hits.len(), s.search_hits.len());
@@ -384,7 +408,6 @@ pub(crate) fn hit_rows(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) {
         }
         return;
     }
-
     if s.view == View::Playlists {
         let n = s.cfg.playlists.len();
         let scroll = s.scroll_list.clamp(0.0, l.pl_max_scroll(n)).round();

@@ -52,6 +52,7 @@ pub(crate) enum Icon {
     Expand,
     Lyric,
     Check,
+    Copy,
 }
 
 impl Icon {
@@ -97,6 +98,7 @@ impl Icon {
             Icon::Expand => 0xE740,
             Icon::Lyric => 0xE7BC,
             Icon::Check => 0xE73E,
+            Icon::Copy => 0xE8C8,
         }
     }
 
@@ -124,7 +126,7 @@ mod tests {
     use super::*;
 
     /// 所有变体清单：新增/删除变体时同步这里，防止漏登记码位。
-    const ALL: [Icon; 39] = [
+    const ALL: [Icon; 40] = [
         Icon::Home, Icon::Person, Icon::Disc, Icon::Music, Icon::Playlist,
         Icon::Folder, Icon::Search, Icon::Gear, Icon::Moon,
         Icon::Sun, Icon::Minimize, Icon::Maximize, Icon::Restore, Icon::Close,
@@ -133,7 +135,7 @@ mod tests {
         Icon::RepeatAll, Icon::RepeatOne, Icon::Shuffle, Icon::Plus,
         Icon::Trash, Icon::Grid, Icon::List, Icon::Drag, Icon::Locate, Icon::Loop,
         Icon::Info, Icon::Headphone, Icon::Palette, Icon::Expand, Icon::Lyric,
-        Icon::Check,
+        Icon::Check, Icon::Copy,
     ];
 
     #[test]

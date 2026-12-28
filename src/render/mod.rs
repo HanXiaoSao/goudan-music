@@ -158,8 +158,8 @@ pub(crate) unsafe fn paint_all(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut State,
     let page_p = crate::anim::progress(s.anim_page_at, now, crate::anim::D_PAGE);
     let is_settings = s.view == crate::state::View::Settings;
     if is_settings {
-        // 设置页是整窗覆盖：内容区轻微上移 + 整窗淡入（分页切换复用同一过渡）
-        let dy = (1.0 - page_p) * 8.0;
+        // 设置页是整窗覆盖：页面 200ms 上滑 10px + 整窗淡入（分页切换复用同一过渡）
+        let dy = (1.0 - page_p) * 10.0;
         if dy > 0.01 {
             let mut st: u32 = 0;
             let saved = GdipSaveGraphics(g, &mut st) == 0;
@@ -206,8 +206,8 @@ pub(crate) unsafe fn paint_all(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut State,
     }
     let pop_p = crate::anim::progress(s.anim_pop_at, now, crate::anim::D_POP);
     if s.queue_open && pop_p < 1.0 {
-        // 队列弹窗：轻微上滑 + 淡入
-        let dy = (1.0 - pop_p) * 10.0;
+        // 队列弹窗（弹层 200ms 上移 6px + 淡入）
+        let dy = (1.0 - pop_p) * 6.0;
         let mut st: u32 = 0;
         let saved = GdipSaveGraphics(g, &mut st) == 0;
         GdipTranslateWorldTransform(g, 0.0, dy, 0);

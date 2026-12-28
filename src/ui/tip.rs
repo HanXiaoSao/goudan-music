@@ -6,16 +6,15 @@ use winapi::ctypes::c_void;
 use winapi::shared::windef::{HDC, RECT};
 
 use crate::layout::Layout;
-use crate::render::elevate::{elevate, Level};
 use crate::render::gfx::{fill_round, text_center_y, text_w};
 use crate::state::{PlayMode, State};
-use crate::theme::scale::{F_XS, R_MD, W_REG};
-use crate::theme::{c_text2, ga, th};
+use crate::theme::scale::{F_XS, R_SM, W_REG};
+use crate::theme::{c_text, ga, th};
 use crate::ui::ids;
 
-/// 卡片内边距与高度。与菜单同档字号（11/400），不另起一套规格。
-const PAD_X: f32 = 10.0;
-const CARD_H: f32 = 30.0;
+/// 提示胶囊内边距与高度（原型 v2 `.tooltip{padding:5px 9px;border-radius:6px;font-size:11px}`）。
+const PAD_X: f32 = 9.0;
+const CARD_H: f32 = 26.0;
 
 /// 按钮悬浮文案。无文案的按钮（纯导航、菜单项、拖拽区）不弹提示。
 fn button_label(btn: u8) -> Option<&'static str> {
@@ -34,7 +33,8 @@ fn button_label(btn: u8) -> Option<&'static str> {
         ids::WIN_CLOSE => Some("关闭"),
         ids::PLAY_ALL => Some("播放全部"),
         ids::DETAIL_SHUFFLE => Some("随机播放全部"),
-        ids::DETAIL_ADD_PL => Some("整组加入歌单"),
+        ids::DETAIL_ADD_PL => Some("加入歌单"),
+        ids::HOME_ARTISTS => Some("查看全部歌手"),
         ids::PL_BACK => Some("返回歌单"),
         ids::ALBUM_PLAY_ALL | ids::PL_PLAY_ALL => Some("播放全部"),
         ids::PL_ADD => Some("添加歌曲"),
@@ -97,12 +97,11 @@ fn tip_text(s: &State) -> Option<String> {
 /// 鼠标事件里没有 HDC，用它失效新旧两处，保证 incremental 重绘擦净旧提示。
 pub(crate) fn dirty_rect(s: &State, l: &Layout) -> Option<RECT> {
     const MAX_W: f32 = 200.0;
-    // elevate 的阴影向卡片外扩 20px，失效区必须一起算上，否则卡片移走后
-    // 外圈阴影留在原地，就是用户看到的"没渲染好的一块染色"。
-    const SHADOW: i32 = 22;
+    // 提示胶囊不再带阴影；只需扩几像素覆盖文字抗锯齿边。
+    const GROW: i32 = 4;
     let grow = |r: RECT| RECT {
-        left: r.left - SHADOW, top: r.top - SHADOW,
-        right: r.right + SHADOW, bottom: r.bottom + SHADOW,
+        left: r.left - GROW, top: r.top - GROW,
+        right: r.right + GROW, bottom: r.bottom + GROW,
     };
     if s.dragging_bar_progress() {
         Some(grow(l.tip_progress_card(s.prog_prev.unwrap_or(0.0), MAX_W, CARD_H)))
@@ -129,24 +128,23 @@ pub(crate) unsafe fn rect(s: &State, l: &Layout, hdc: HDC) -> Option<RECT> {
     }
 }
 
-/// 绘制提示卡片。位于整帧最上层（仅低于关闭确认框）。
+/// 绘制提示胶囊：t1 底 + bg 色文字（原型 v2 `.tooltip`），无阴影。
 pub(crate) unsafe fn draw(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let Some(txt) = tip_text(s) else { return; };
     let card = rect(s, l, hdc);
     let Some(r) = card else { return; };
     let (x, y) = (r.left as f32, r.top as f32);
     let (w, h) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
-    elevate(g, x, y, w, h, R_MD, Level::Card);
-    fill_round(g, x, y, w, h, R_MD, ga(255, th().panel));
-    text_center_y(hdc, &txt, x + PAD_X, y + h * 0.5, c_text2(), F_XS, W_REG);
+    fill_round(g, x, y, w, h, R_SM, ga(255, th().t1));
+    text_center_y(hdc, &txt, x + PAD_X, y + h * 0.5, crate::theme::c_bg(), F_XS, W_REG);
 }
 
 /// 轻提示 / OSD：居中贴在底栏上方，自动过期由 `TOAST_TIMER` 清理。
-/// 出现时上滑淡入；到期前 `D_TOAST_OUT` 毫秒下滑并用底色蒙版淡出（GDI 文字无 alpha）。
+/// 原型 v2：36 高、r12、panel 底 + 1px line-2 边 + 阴影；进入 140ms 上滑 6px，到期前 160ms 淡出。
 pub(crate) unsafe fn draw_toast(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let Some(txt) = s.toast.as_deref() else { return; };
     let now = crate::anim::now_ms();
-    let p = crate::anim::progress(s.toast_at, now, crate::anim::D_TOAST_IN);
+    let p = crate::anim::progress(s.toast_at, now, crate::anim::D_TAP);
     let elapsed = now.saturating_sub(s.toast_at);
     let remain = s.toast_ms.saturating_sub(elapsed);
     let out = if s.toast_ms > 0 && remain < crate::anim::D_TOAST_OUT as u64 {
@@ -154,7 +152,7 @@ pub(crate) unsafe fn draw_toast(g: *mut c_void, hdc: HDC, s: &State, l: &Layout)
     } else {
         0.0
     };
-    let dy = (1.0 - p) * 8.0 + out * 8.0;
+    let dy = (1.0 - p) * 6.0 + out * 6.0;
     let mut st: u32 = 0;
     let saved = if dy > 0.01 {
         let ok = crate::render::gfx::GdipSaveGraphics(g, &mut st) == 0;
@@ -167,7 +165,7 @@ pub(crate) unsafe fn draw_toast(g: *mut c_void, hdc: HDC, s: &State, l: &Layout)
     let h = 36.0;
     let r = l.toast_card(w, h);
     let (x, y) = (r.left as f32, r.top as f32);
-    elevate(g, x, y, w, h, crate::theme::scale::R_LG, Level::Card);
+    crate::render::elevate::elevate(g, x, y, w, h, crate::theme::scale::R_LG, crate::render::elevate::Level::Card);
     fill_round(g, x, y, w, h, crate::theme::scale::R_LG, ga(255, th().panel));
     crate::ui::widgets::stroke_round(g, x, y, w, h, crate::theme::scale::R_LG,
                                      crate::theme::g_line2());
@@ -178,7 +176,7 @@ pub(crate) unsafe fn draw_toast(g: *mut c_void, hdc: HDC, s: &State, l: &Layout)
     let tw2 = if shown == txt { tw } else { text_w(hdc, &shown, crate::theme::scale::F_SM,
                                                    crate::theme::scale::W_MED) as f32 };
     text_center_y(hdc, &shown, x + (w - tw2) * 0.5, y + h * 0.5,
-                  crate::theme::c_text(), crate::theme::scale::F_SM,
+                  c_text(), crate::theme::scale::F_SM,
                   crate::theme::scale::W_MED);
     if out > 0.0 {
         // 到期前淡出：用底色蒙版覆盖卡片，视觉上即整卡渐隐

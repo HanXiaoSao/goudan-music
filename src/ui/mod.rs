@@ -47,6 +47,8 @@ pub(crate) struct Hit {
     pub(crate) btn: u8,
     /// 点了进度条时的相对位置（0..1）；由沉浸页命中写入
     pub(crate) prog: Option<f32>,
+    /// 右键歌单选择菜单里点中的歌单下标
+    pub(crate) ctx_pl: Option<usize>,
 }
 
 /// 全窗口命中：按绘制时的**同一顺序**向各面板询问，谁先截住就返回。
@@ -57,13 +59,26 @@ pub(crate) fn hit_test(s: &State, l: &Layout, x: f32, y: f32) -> Hit {
     let mut h = Hit { nav: 0, row: None, pl_item: None, card_idx: None, card_play: None,
                      heart: None, search_artist: None, search_album: None, folder: None,
                      nav_folder: None, queue_row: None, queue_remove: None, btn: 0,
-                     prog: None };
+                     prog: None, ctx_pl: None };
     // 关闭确认框是模态覆盖层：最先问它，点哪儿都不会穿透到底下控件
     if confirm::hit(s, l, x, y, &mut h) { return h; }
     // 右键菜单压在所有面板之上：菜单内空白吞掉，点外面收起并吃这一击
     if s.ctx.is_some() {
         match ctx::hit(s, l, x, y) {
-            Some(ctx::CtxHit::Item(i)) => h.btn = ids::CTX_PLAY + i as u8,
+            Some(ctx::CtxHit::Item(i)) => {
+                if s.ctx_kind == crate::state::CtxKind::Track {
+                    const ACT: [u8; 5] = [
+                        ids::CTX_PLAY, ids::CTX_NEXT, ids::CTX_ADD_PL,
+                        ids::CTX_COPY, ids::CTX_LOCATE,
+                    ];
+                    h.btn = ACT.get(i).copied().unwrap_or(ids::CTX_INSIDE);
+                } else if i == 0 {
+                    h.btn = ids::CTX_NEW_PL;
+                } else {
+                    h.btn = ids::CTX_PICK_PL;
+                    h.ctx_pl = Some(i - 1);
+                }
+            }
             Some(ctx::CtxHit::Inside) => h.btn = ids::CTX_INSIDE,
             _ => h.btn = ids::CTX_OUTSIDE,
         }
@@ -100,12 +115,6 @@ pub(crate) fn hit_test(s: &State, l: &Layout, x: f32, y: f32) -> Hit {
                 (false, false) => ids::ALBUM_GRID,
                 (false, true) => ids::ALBUM_LIST,
                 };
-                return h;
-            }
-        }
-        for i in 0..3 {
-            if crate::layout::rect_hit(&l.grid_filter_btn(i), x, y) {
-                h.btn = ids::GRID_FILTER_BASE + i as u8;
                 return h;
             }
         }

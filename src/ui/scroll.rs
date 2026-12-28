@@ -38,9 +38,10 @@ pub(crate) fn geom(track_x: f32, top: f32, view_h: f32,
     Some(BarGeom { track_x, top, view_h, thumb_y: y, thumb_h: thumb, max })
 }
 
-/// 命中带是否落在滚动条附近（`x` 在轨道左右 HIT_W/2 内，纵向在视口内）。
+/// 命中带是否落在滚动条附近（`track_x` 是 8px 滑块左缘，中心 track_x + 4，
+/// 左右各 5px 即 10px 热区；纵向在视口内）。
 pub(crate) fn hit_zone(g: &BarGeom, x: f32, y: f32) -> bool {
-    (x - (g.track_x + 3.0)).abs() <= HIT_W * 0.5
+    (x - (g.track_x + 4.0)).abs() <= HIT_W * 0.5
         && y >= g.top - 2.0 && y <= g.top + g.view_h + 2.0
 }
 
@@ -69,12 +70,12 @@ pub(crate) unsafe fn main_clip(g: *mut c_void, hdc: HDC, l: &Layout,
     clip_begin(g, hdc, l.main_x - 4.0, top, l.main_w + 8.0, h)
 }
 
-/// 6px 圆角滑块，贴内容区右缘 8px。没有轨道底色；
-/// 内容溢出才出现，悬停时加深（`hover` 由 mousemove 写进 State）。
+/// 8px 圆角滑块（原型 v2 `::-webkit-scrollbar{width:8px}`、thumb r4），贴内容区右缘。
+/// 没有轨道底色；内容溢出才出现，悬停时加深（`hover` 由 mousemove 写进 State）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn bar(g: *mut c_void, l: &Layout, top: f32, view_h: f32,
                          scroll: f32, max: f32, content: f32, fade: f32, hover: bool) {
-    bar_at(g, l.main_x + l.main_w - 6.0, top, view_h, scroll, max, content, fade, hover);
+    bar_at(g, l.main_x + l.main_w - 8.0, top, view_h, scroll, max, content, fade, hover);
 }
 
 /// 指定轨道 x 的滚动条（队列小窗等浮层画在自身面板内，不能贴整窗右缘）。
@@ -83,9 +84,9 @@ pub(crate) unsafe fn bar_at(g: *mut c_void, track_x: f32, top: f32, view_h: f32,
                             scroll: f32, max: f32, content: f32, fade: f32, hover: bool) {
     let Some(b) = geom(track_x, top, view_h, scroll, max, content) else { return };
     let f = fade.clamp(0.0, 1.0);
-    // 空闲时也留一点存在感（alpha 150），滚动/悬停时拉满
-    let a = 150 + (f * 105.0) as u8;
+    // 空闲时也留一点存在感（alpha 160），滚动/悬停时拉满
+    let a = 160 + (f * 95.0) as u8;
     let th = crate::theme::th();
     let col = if hover { ga(255, th.scroll_hot) } else { ga(a, th.scroll) };
-    fill_round(g, b.track_x, b.thumb_y, 6.0, b.thumb_h, 3.0, col);
+    fill_round(g, b.track_x, b.thumb_y, 8.0, b.thumb_h, 4.0, col);
 }

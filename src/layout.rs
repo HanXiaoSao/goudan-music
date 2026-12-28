@@ -36,11 +36,25 @@ pub(crate) const THEAD_H: f32 = 32.0;
 pub(crate) const PAD_X: f32 = 28.0;
 /// 内容区顶部留白
 pub(crate) const PAD_TOP: f32 = 26.0;
+/// 页头：标题行最小高（`.view-head{min-height:32}`）
+pub(crate) const VIEW_HEAD_H: f32 = 32.0;
+/// 引导语行高（12px * line-height 1.6）
+pub(crate) const VIEW_LEAD_H: f32 = 19.0;
+/// 页头到引导语的间距（上下 margin 6 折叠）
+pub(crate) const VIEW_LEAD_GAP: f32 = 6.0;
+/// 引导语到表格的间距（`.table{margin-top:16px}`）
+pub(crate) const VIEW_TABLE_GAP: f32 = 16.0;
+/// 引导语到网格/列表内容的间距（原型 v2：无分组标题，留 18px）
+pub(crate) const GRID_GAP_TOP: f32 = 18.0;
+/// 页头总高：标题行 + 间距 + 引导语 + 表格间距
+pub(crate) const HEAD_H: f32 = VIEW_HEAD_H + VIEW_LEAD_GAP + VIEW_LEAD_H + VIEW_TABLE_GAP;
 /// 沉浸页歌词行距
 pub(crate) const LYR_SLOT: f32 = 52.0;
-/// 右键菜单
-pub(crate) const CTX_W: f32 = 208.0;
+/// 右键菜单（原型 v2 `.ctx-menu{min-width:212px;padding:6px}`）
+pub(crate) const CTX_W: f32 = 212.0;
 pub(crate) const CTX_ITEM_H: f32 = 34.0;
+/// 分隔线：1px 线 + 上下各 5px 间距
+pub(crate) const CTX_SEP_H: f32 = 11.0;
 /// 表格列宽：序号 / 时长
 pub(crate) const COL_IDX: f32 = 36.0;
 pub(crate) const COL_DUR: f32 = 50.0;
@@ -93,8 +107,10 @@ pub(crate) struct SearchLayout {
 }
 
 pub(crate) const SEARCH_CARD_GAP: f32 = 12.0;
-pub(crate) const SEARCH_ARTIST_CARD_H: f32 = 60.0;
-pub(crate) const SEARCH_ALBUM_CARD_H: f32 = 64.0;
+/// 原型 v2 `.sg-card`：padding 8 + 42 头像 + 8 = 58（歌手与专辑同高）
+pub(crate) const SEARCH_ARTIST_CARD_H: f32 = 58.0;
+pub(crate) const SEARCH_ALBUM_CARD_H: f32 = 58.0;
+/// 分组小标题区：上间距 18（由上层推进）+ h3 约 20 + margin-bottom 10
 pub(crate) const SEARCH_SECTION_TITLE_H: f32 = 30.0;
 
 impl SearchLayout {
@@ -231,13 +247,14 @@ impl Layout {
     pub(crate) fn search_box(&self) -> RECT {
         let left = self.main_x + 28.0 + 30.0 + 12.0 + 30.0 + 12.0 + 6.0;
         let right_limit = self.topbar_btn(2).left as f32 - 12.0;
-        let w = (right_limit - left).clamp(100.0, 300.0);
+        let w = (right_limit - left).clamp(120.0, 300.0);
         rect(left, (TOPBAR_H - 34.0) * 0.5, w, 34.0)
     }
-    /// 搜索框右侧清空键（有输入时显示）
+    /// 搜索框右侧清空键（20×20 圆形，右内边距 12）
     pub(crate) fn search_clear_btn(&self) -> RECT {
         let b = self.search_box();
-        rect(b.right as f32 - 30.0, b.top as f32 + 4.0, 26.0, 26.0)
+        let cy = (b.top + b.bottom) as f32 * 0.5;
+        rect(b.right as f32 - 12.0 - 20.0, cy - 10.0, 20.0, 20.0)
     }
 
     // -----------------------------------------------------------------------
@@ -245,8 +262,16 @@ impl Layout {
     // -----------------------------------------------------------------------
     /// 页面内容起点 y（滚动视口顶）
     pub(crate) fn view_top(&self) -> f32 { self.main_y }
-    /// 页头高度（标题 + 副标题）
-    pub(crate) const fn head_h(&self) -> f32 { 78.0 }
+    /// 内容区页头标题中心 y（`.view-title` 23/700，行高 1.3、页头最小高 32）
+    pub(crate) fn view_title_y(&self) -> f32 { self.view_top() + PAD_TOP + VIEW_HEAD_H * 0.5 }
+    /// 引导语中心 y（`.view-lead` 12/t3，margin-top 6，行高 1.6）
+    pub(crate) fn view_lead_y(&self) -> f32 {
+        self.view_title_y() + VIEW_HEAD_H * 0.5 + VIEW_LEAD_GAP + VIEW_LEAD_H * 0.5
+    }
+    /// 页头总高度（从 PAD_TOP 顶到表格头）
+    pub(crate) const fn head_h(&self) -> f32 { HEAD_H }
+    /// 页头右侧操作按钮顶边：30 高按钮在 32 高的标题行里垂直居中
+    fn head_actions_y(&self) -> f32 { self.view_top() + PAD_TOP + 1.0 }
     /// 页头结束 y（表格头起点）
     pub(crate) fn table_top(&self, view: View) -> f32 {
         if view == View::Queue {
@@ -263,9 +288,16 @@ impl Layout {
     pub(crate) fn list_view_h(&self, view: View) -> f32 {
         (self.main_y + self.main_h - 12.0 - self.list_top(view)).max(0.0)
     }
-    /// 页头「播放全部」按钮（右侧）
+    /// 页头「播放全部」主按钮（右侧，小号 `.btn.sm`）
     pub(crate) fn play_all_btn(&self) -> RECT {
-        rect(self.content_right() - 112.0, self.view_top() + PAD_TOP + 24.0, 112.0, 34.0)
+        let w = sm_btn_w("播放全部", true, true);
+        rect(self.content_right() - w, self.head_actions_y(), w, 30.0)
+    }
+    /// 首页页头「歌手」次按钮（在「播放全部」左侧 8px）
+    pub(crate) fn home_artists_btn(&self) -> RECT {
+        let p = self.play_all_btn();
+        let w = sm_btn_w("歌手", false, true);
+        rect(p.left as f32 - 8.0 - w, p.top as f32, w, 30.0)
     }
     /// 表格列：序号 + 歌曲 + 歌手 + 专辑 + 时长。
     ///
@@ -286,7 +318,7 @@ impl Layout {
         (tx, ax, alx, self.content_right() - COL_PAD)
     }
     /// 首页标题中心 y（与其它列表页一致：不再有问候语 / Hero）
-    pub(crate) fn home_hello_y(&self) -> f32 { self.view_top() + PAD_TOP + 17.0 }
+    pub(crate) fn home_hello_y(&self) -> f32 { self.view_title_y() }
     /// 首页「全部歌曲」标题（与 `home_hello_y` 同一位置，点击进入完整歌曲页）
     pub(crate) fn home_section_cy(&self) -> f32 { self.home_hello_y() }
     /// 首页歌曲表头 y（页头之下，与全部歌曲页同构）
@@ -308,14 +340,14 @@ impl Layout {
     // 播放栏
     // -----------------------------------------------------------------------
     pub(crate) fn bar_ctrl_y(&self) -> f32 { self.bar_y + self.bar_h * 0.5 }
-    /// 播放栏左右内边距：`clamp(14px, 2.5vw, 30px)`（设计稿 `.playbar padding`）
-    pub(crate) fn bar_pad(&self) -> f32 { (self.w * 0.025).clamp(14.0, 30.0).round() }
+    /// 播放栏左右内边距：`clamp(14px, 2.5vw, 28px)`（原型 v2 `.playbar padding`）
+    pub(crate) fn bar_pad(&self) -> f32 { (self.w * 0.025).clamp(14.0, 28.0).round() }
     /// 播放栏三栏列间距：`clamp(12px, 2vw, 28px)`
     pub(crate) fn bar_gap(&self) -> f32 { (self.w * 0.02).clamp(12.0, 28.0).round() }
-    /// 三栏 `1fr / 1.4fr / 1fr` 的列宽
+    /// 三栏 `1fr / 1.5fr / 1fr` 的列宽
     fn bar_col(&self, weight: f32) -> f32 {
         let avail = (self.bar_w - self.bar_pad() * 2.0 - self.bar_gap() * 2.0).max(240.0);
-        avail * weight / 3.4
+        avail * weight / 3.5
     }
     /// 左区封面 (x, y, size)
     pub(crate) fn bar_cover(&self) -> (f32, f32, f32) {
@@ -336,21 +368,20 @@ impl Layout {
     pub(crate) fn transport_cx(&self) -> f32 { self.bar_x + self.bar_w * 0.5 }
     /// 播放钮中心。
     ///
-    /// 设计稿 `.ctr` 是 `flex-direction:column`（按钮行 + 进度行），
-    /// 竖向按 `gap:9px` 排：按钮行 46 高、进度行 3 高，整组 58，
-    /// 居中后按钮行中心 = bar 中心 - 6。
+    /// 原型 v2 `.ctr{flex-direction:column;gap:8px}`：按钮行 46 高 + 8 + 进度/时间行 14，
+    /// 整组 68 居中后按钮行中心 = bar 中心 - 11。
     pub(crate) fn play_c(&self) -> (f32, f32) {
-        (self.transport_cx(), self.bar_ctrl_y() - 6.0)
+        (self.transport_cx(), self.bar_ctrl_y() - 11.0)
     }
-    /// 设计稿 `.ctr .buttons{gap:24px}`：32/46/32 宽 → 中心距 23+24+16 = 63
+    /// `.ctr .buttons{gap:24px}`：32/32/46/32 宽 → 上一/下一中心距 63，模式键距播放键 63+16+24+16 = 119
     pub(crate) fn prev_c(&self) -> (f32, f32) { (self.play_c().0 - 63.0, self.play_c().1) }
     pub(crate) fn next_c(&self) -> (f32, f32) { (self.play_c().0 + 63.0, self.play_c().1) }
     /// 模式键在传输组最左
-    pub(crate) fn mode_c(&self) -> (f32, f32) { (self.play_c().0 - 126.0, self.play_c().1) }
+    pub(crate) fn mode_c(&self) -> (f32, f32) { (self.play_c().0 - 119.0, self.play_c().1) }
 
     /// 进度条（播放钮下方）：返回 (x, y, w, h)
     ///
-    /// 设计稿 `.pg-line{max-width:520px;gap:12px}`，宽度撑满中栏（1.4fr），
+    /// 原型 v2 `.pg-line{max-width:520px;gap:12px}`，宽度撑满中栏（1.5fr），
     /// 两侧时间各 34 宽。这里返回的是**轨道**矩形，时间锚点见 `progress_time_x`。
     pub(crate) fn progress(&self) -> (f32, f32, f32, f32) {
         // 窄窗（900 宽）下右区固定宽度的音量/队列/展开键会挤到中栏：
@@ -362,39 +393,41 @@ impl Layout {
         let cx = self.transport_cx();
         let half = (cx - left_edge).min(right_edge - cx).max(0.0);
         let fit = (2.0 * (half - self.bar_gap())).max(180.0);
-        let total = self.bar_col(1.4).clamp(180.0, 520.0).min(fit);
+        let total = self.bar_col(1.5).clamp(180.0, 520.0).min(fit);
         // 轨道两侧各让出 34（时间）+ 12（gap）
         let w = (total - 2.0 * (34.0 + 12.0)).max(120.0);
         let x = cx - total * 0.5 + 34.0 + 12.0;
-        let y = self.play_c().1 + 23.0 + 9.0 + 1.5;
+        // 按钮行底（play_c + 23）+ gap 8 + 进度行半高 7 - 轨道半高 1.5
+        let y = self.play_c().1 + 23.0 + 8.0 + 7.0 - 1.5;
         (x, y, w, 3.0)
     }
-    /// 进度条两侧时间码的锚点：`(left_right_align_x, right_center_x)`。
+    /// 进度条两侧时间码的锚点：`(left_right_align_x, right_right_align_x)`。
+    /// 左侧时间右对齐到轨道左缘 - 12；右侧时间右对齐到 34 宽时间盒的右缘。
     pub(crate) fn progress_time_x(&self) -> (f32, f32) {
         let (px, _, pw, _) = self.progress();
-        (px - 12.0, px + pw + 12.0 + 17.0)
+        (px - 12.0, px + pw + 12.0 + 34.0)
     }
     pub(crate) fn bar_right(&self) -> f32 { self.bar_x + self.bar_w }
-    /// 右下角：展开（沉浸）键（右内边距 30 + 半按钮 15）
+    /// 右下角：展开（沉浸）键（右内边距 + 半按钮 15）
     pub(crate) fn expand_btn_c(&self) -> (f32, f32) {
         (self.bar_right() - self.bar_pad() - 15.0, self.bar_ctrl_y())
     }
-    /// 播放队列键（gap 12）
+    /// 播放队列键（`.bar-right{gap:6px}`：30 宽按钮中心距 36）
     pub(crate) fn list_btn_c(&self) -> (f32, f32) {
         let (ex, ey) = self.expand_btn_c();
-        (ex - 15.0 - 12.0 - 15.0, ey)
+        (ex - 36.0, ey)
     }
-    /// 音量轨：返回 (x, y, w, h)（队列键左 gap 12 + 按钮 30 + gap 12）
+    /// 音量轨：返回 (x, y, w, h)。队列键左 6 + 30 宽按钮 + 6 + 音量轨右 margin 8。
     pub(crate) fn volume(&self, _open: bool) -> (f32, f32, f32, f32) {
         let w = 96.0;
         let (lx, ly) = self.list_btn_c();
-        let x = lx - 15.0 - 12.0 - w;
-        (x, ly - 1.5, w, 3.0)
+        let right = (lx - 15.0) - 6.0 - 8.0;
+        (right - w, ly - 1.5, w, 3.0)
     }
-    /// 喇叭键（音量轨左 gap 12 + 半按钮 15）
+    /// 喇叭键（音量轨左 gap 6 + 半按钮 15）
     pub(crate) fn vol_btn_c(&self) -> (f32, f32) {
         let (tx, ty, _, _) = self.volume(true);
-        (tx - 12.0 - 15.0, ty + 1.5)
+        (tx - 6.0 - 15.0, ty + 1.5)
     }
 
     /// 右下角队列弹窗
@@ -404,10 +437,20 @@ impl Layout {
         let h = max_h.min(self.h * 0.6).max(180.0);
         rect(self.main_x + self.main_w - w - 22.0, self.bar_y - h - 14.0, w, h)
     }
-    pub(crate) const fn queue_header_h(&self) -> f32 { 54.0 }
+    pub(crate) const fn queue_header_h(&self) -> f32 { 52.0 }
     pub(crate) fn queue_row_h(&self) -> f32 { 52.0 }
+    /// 小窗列表顶（头部 52 + `.qp-list{padding:6px}`）
     pub(crate) fn queue_list_top(&self) -> f32 {
-        self.queue_rect().top as f32 + self.queue_header_h()
+        self.queue_rect().top as f32 + self.queue_header_h() + 6.0
+    }
+    /// 小窗列表视口高度（上下各 6px 内边距）
+    pub(crate) fn queue_list_h(&self) -> f32 {
+        let r = self.queue_rect();
+        ((r.bottom - r.top) as f32 - self.queue_header_h() - 12.0).max(0.0)
+    }
+    /// 小窗行尾移除键中心 x：panel 右缘 - 6(list padding) - 10(item padding) - 11(half 22)
+    pub(crate) fn queue_popup_rm_cx(&self) -> f32 {
+        self.queue_rect().right as f32 - 27.0
     }
     /// 队列整页的列：`26 / 30 / 38 / 2fr / 1fr / 50 / 26`、`gap:12`、`padding:0 12`
     /// （设计稿 `.queue-head,.queue-row`）。
@@ -432,29 +475,27 @@ impl Layout {
         let rm_cx = dur_right + gap + rm * 0.5;
         QueueCols { drag_cx, num_cx, thumb_x, info_x, info_w, album_x, album_w, dur_right, rm_cx }
     }
-    pub(crate) fn queue_list_h(&self) -> f32 {
-        let r = self.queue_rect();
-        ((r.bottom - r.top) as f32 - self.queue_header_h() - 8.0).max(0.0)
-    }
     pub(crate) fn queue_save_btn(&self) -> RECT { self.queue_page_save_btn() }
     pub(crate) fn queue_close_btn(&self) -> RECT {
-        // 设计稿 `.qp-head` padding 14px 16px + `.x` 26×26
+        // 原型 v2 `.qp-head{padding:0 12px 0 16px;height:52px}` + `.x` 26×26
         let r = self.queue_rect();
-        rect(r.right as f32 - 16.0 - 26.0, r.top as f32 + 14.0, 26.0, 26.0)
+        let cy = r.top as f32 + self.queue_header_h() * 0.5;
+        rect(r.right as f32 - 12.0 - 26.0, cy - 13.0, 26.0, 26.0)
     }
-    /// 队列页标题 / 引导 / 小标题 / 表格头（设计稿 `.view-title + .view-lead + .subhead`）
-    pub(crate) fn queue_title_y(&self) -> f32 { self.view_top() + PAD_TOP + 17.0 }
-    pub(crate) fn queue_lead_y(&self) -> f32 { self.queue_title_y() + 30.0 }
-    pub(crate) fn queue_sub_y(&self) -> f32 { self.queue_lead_y() + 26.0 }
-    pub(crate) fn queue_table_top(&self) -> f32 { self.queue_sub_y() + 22.0 }
-    /// 队列页「保存为歌单」工具胶囊（右上，与 subhead 垂直居中）
+    /// 队列页标题 / 引导 / 表格头（原型 v2：`.view-head` + `.view-lead` + `.table{margin-top:16px}`，无 subhead）
+    pub(crate) fn queue_title_y(&self) -> f32 { self.view_title_y() }
+    pub(crate) fn queue_lead_y(&self) -> f32 { self.view_lead_y() }
+    pub(crate) fn queue_table_top(&self) -> f32 { self.view_top() + PAD_TOP + self.head_h() }
+    /// 队列页「保存为歌单」次按钮（右上 `.head-actions`）
     pub(crate) fn queue_page_save_btn(&self) -> RECT {
-        rect(self.content_right() - 112.0, self.queue_sub_y() - 15.0, 112.0, 30.0)
+        let w = sm_btn_w("保存为歌单", false, true);
+        rect(self.content_right() - w, self.head_actions_y(), w, 30.0)
     }
-    /// 队列页「清空」工具胶囊
+    /// 队列页「清空」幽灵按钮
     pub(crate) fn queue_page_clear_btn(&self) -> RECT {
-        let r = self.queue_page_save_btn();
-        rect(r.left as f32 - 8.0 - 72.0, r.top as f32, 72.0, 30.0)
+        let s = self.queue_page_save_btn();
+        let w = sm_btn_w("清空", false, true);
+        rect(s.left as f32 - 8.0 - w, s.top as f32, w, 30.0)
     }
 
     // -----------------------------------------------------------------------
@@ -464,24 +505,22 @@ impl Layout {
         let avail = self.content_w();
         (((avail + 16.0) / (min_w + 16.0)).floor() as usize).max(1)
     }
-    /// 网格页标题中心 / 引导文字 / 小标题中心
-    pub(crate) fn grid_title_y(&self) -> f32 { self.view_top() + PAD_TOP + 17.0 }
-    pub(crate) fn grid_lead_y(&self) -> f32 { self.grid_title_y() + 30.0 }
-    pub(crate) fn grid_sub_y(&self) -> f32 { self.grid_lead_y() + 40.0 }
-    /// 网格 / 列表内容起点（筛选行之下）
-    pub(crate) fn grid_area_top(&self) -> f32 { self.grid_sub_y() + 66.0 }
-    /// 网格页筛选胶囊：全部 / 无损 / 有封面
-    pub(crate) fn grid_filter_btn(&self, i: usize) -> RECT {
-        rect(self.content_left() + i as f32 * 74.0, self.grid_sub_y() + 26.0, 68.0, 28.0)
+    /// 网格页标题中心 / 引导文字
+    pub(crate) fn grid_title_y(&self) -> f32 { self.view_title_y() }
+    pub(crate) fn grid_lead_y(&self) -> f32 { self.view_lead_y() }
+    /// 网格 / 列表内容起点（原型 v2 无分组标题与筛选行：引导语下方 18px）
+    pub(crate) fn grid_area_top(&self) -> f32 {
+        self.view_top() + PAD_TOP + VIEW_HEAD_H + VIEW_LEAD_GAP + VIEW_LEAD_H + GRID_GAP_TOP
     }
-    /// 网格页工具按钮（0 网格 / 1 列表）：高 30 胶囊、间距 8
+    /// 网格页工具按钮（0 网格 / 1 列表）：页头右侧胶囊，间距 8
     pub(crate) fn grid_tool_btn(&self, i: usize) -> RECT {
-        let w = 74.0f32;
+        let w0 = tool_btn_w("网格");
+        let w1 = tool_btn_w("列表");
         let gap = 8.0f32;
         let h = 30.0f32;
-        let x = self.content_right() - (w * 2.0 + gap);
-        let y = self.grid_sub_y() - h * 0.5;
-        rect(x + i as f32 * (w + gap), y, w, h)
+        let x0 = self.content_right() - (w0 + w1 + gap);
+        let (x, w) = if i == 0 { (x0, w0) } else { (x0 + w0 + gap, w1) };
+        rect(x, self.head_actions_y(), w, h)
     }
     /// 网格页视口高度
     pub(crate) fn grid_view_h(&self) -> f32 {
@@ -506,7 +545,7 @@ impl Layout {
         if artists {
             14.0 + (cw - 20.0) + 12.0 + 18.0 + 4.0 + 15.0 + 14.0
         } else {
-            8.0 + (cw - 16.0) + 10.0 + 17.0 + 3.0 + 15.0 + 8.0
+            8.0 + (cw - 16.0) + 10.0 + 18.0 + 4.0 + 15.0 + 12.0
         }
     }
     /// 网格单元的屏幕矩形。`scroll` 是网格页滚动偏移。
@@ -549,12 +588,14 @@ impl Layout {
     // -----------------------------------------------------------------------
     // 搜索结果页
     // -----------------------------------------------------------------------
-    /// 搜索页卡片列数：宽窗 4 列、常见 3 列、窄窗 2 列。
     /// 搜索页正文顶部（标题区下方），结果分组从这里开始裁剪 / 滚动。
-    pub(crate) fn search_body_top(&self) -> f32 { self.view_top() + PAD_TOP + 72.0 }
+    /// 与页头引导语底（PAD_TOP + 32 + 6 + 19）对齐。
+    pub(crate) fn search_body_top(&self) -> f32 {
+        self.view_top() + PAD_TOP + VIEW_HEAD_H + VIEW_LEAD_GAP + VIEW_LEAD_H
+    }
+    /// 搜索页卡片列数：`repeat(auto-fill,minmax(210px,1fr))`、gap 12。
     pub(crate) fn search_cols(&self) -> usize {
-        let w = self.content_w();
-        if w >= 860.0 { 4 } else if w >= 640.0 { 3 } else { 2 }
+        (((self.content_w() + SEARCH_CARD_GAP) / (210.0 + SEARCH_CARD_GAP)).floor() as usize).max(1)
     }
     pub(crate) fn search_card_w(&self, cols: usize) -> f32 {
         let cols = cols.max(1);
@@ -566,9 +607,10 @@ impl Layout {
         let cols = self.search_cols();
         let na = na.min(cols);
         let nal = nal.min(cols);
-        let mut y = self.view_top() + PAD_TOP + 78.0;
+        // 引导语底部 + 首组 `.subhead{margin-top:18}`（原型 v2）
+        let mut y = self.search_body_top() + GRID_GAP_TOP;
         let artist_rows = na.div_ceil(cols);
-        let artists_title_y = y + SEARCH_SECTION_TITLE_H * 0.5;
+        let artists_title_y = y + 10.0;
         let artist_cards_top = y + SEARCH_SECTION_TITLE_H;
         if na > 0 {
             y = artist_cards_top
@@ -577,7 +619,7 @@ impl Layout {
                 + 18.0;
         }
         let album_rows = nal.div_ceil(cols);
-        let albums_title_y = y + SEARCH_SECTION_TITLE_H * 0.5;
+        let albums_title_y = y + 10.0;
         let album_cards_top = y + SEARCH_SECTION_TITLE_H;
         if nal > 0 {
             y = album_cards_top
@@ -585,7 +627,7 @@ impl Layout {
                 + album_rows.saturating_sub(1) as f32 * SEARCH_CARD_GAP
                 + 18.0;
         }
-        let songs_title_y = y + SEARCH_SECTION_TITLE_H * 0.5;
+        let songs_title_y = y + 10.0;
         let table_top = y + SEARCH_SECTION_TITLE_H;
         let list_top = table_top + THEAD_H;
         let end_y = list_top + ns as f32 * list_row_h() + 40.0;
@@ -607,58 +649,41 @@ impl Layout {
     // 详情页（歌手 / 专辑 / 歌单）
     // -----------------------------------------------------------------------
     pub(crate) fn detail_hero(&self) -> RECT {
-        // 设计稿 `min-height:200px; height:clamp(180px,26vh,236px)`
-        let h = (self.h * 0.26).clamp(200.0, 236.0);
-        rect(self.content_left(), self.view_top() + PAD_TOP, self.content_w(), h)
+        // 原型 v2 `.detail-hero{height:208px;border-radius:16px;padding:26px;margin-bottom:26px}`
+        rect(self.content_left(), self.view_top() + PAD_TOP, self.content_w(), 208.0)
     }
-    /// 详情页曲目标题中心 y
-    pub(crate) fn detail_section_cy(&self) -> f32 { self.detail_hero().bottom as f32 + 40.0 }
-    /// 详情页封面 (x, y, size)。
-    ///
-    /// 设计稿 `.detail-cover{width:clamp(110px,18vw,176px)}`：1200 宽时为 176。
-    /// 内边距 `clamp(16px,3vw,26px)` → 1200 宽时为 26（与 `.detail-hero padding` 一致）。
+    /// 详情页曲目标题中心 y（Banner margin-bottom 26 + 16/600 标题半高 ~10.5）
+    pub(crate) fn detail_section_cy(&self) -> f32 { self.detail_hero().bottom as f32 + 36.5 }
+    /// 详情页封面 (x, y, size)：176×176，`align-items:flex-end` 贴在 Banner 内底（padding 26）。
     pub(crate) fn detail_cover(&self) -> (f32, f32, f32) {
         let h = self.detail_hero();
-        let cs = (self.w * 0.18).clamp(110.0, 176.0).round();
-        let pad = (self.w * 0.03).clamp(16.0, 26.0).round();
-        (h.left as f32 + pad, h.top as f32 + ((h.bottom - h.top) as f32 - cs) * 0.5, cs)
+        (h.left as f32 + 26.0, h.bottom as f32 - 26.0 - 176.0, 176.0)
     }
-    /// 信息列起点：封面右缘 + `gap:26px`（设计稿 `.detail-hero{gap:26px}`）
+    /// 信息列起点：封面右缘 + `gap:26px`
     pub(crate) fn detail_info_x(&self) -> f32 {
         let (cx, _, cs) = self.detail_cover();
         cx + cs + 26.0
     }
     /// 详情页信息列的文字锚点 `(kind_cy, title_top, stat_cy)`。
     ///
-    /// 设计稿 `.detail-hero{align-items:flex-end}` + `.detail-info{padding-bottom:6px}`，
-    /// 信息块**贴着 Banner 底部**堆叠：kind → h1（`margin:8px 0 10px`）→ stat
-    /// → play-row（`margin-top:18px`）。旧实现把这些 y 写死在 `hy + 46/62/122`，
-    /// Banner 一改高度或封面一改尺寸就全错位。
+    /// 原型 v2：`.detail-info{padding-bottom:4px}`；按钮行在信息列底部（距 Banner 底 26+4），
+    /// `stat` 在按钮上方 `margin-top:16px`；`h1` 34/700 `margin:6px 0 8px`；`kind` 10/700。
     pub(crate) fn detail_text_anchors(&self) -> (f32, f32, f32) {
-        let h = self.detail_hero();
-        let pad = (self.w * 0.03).clamp(16.0, 26.0).round();
         let btn = self.detail_btn(0);
-        // stat：按钮上方 18（play-row margin-top）+ 自身半高 8
-        let stat_cy = btn.top as f32 - 18.0 - 8.0;
-        // h1：stat 上方 10（h1 margin-bottom）后，再往上 1 行（34px，line-height 1.1 ≈ 37）
-        let title_top = stat_cy - 8.0 - 10.0 - 37.0;
-        // kind：h1 上方 8（h1 margin-top）+ 自身半高 6
-        let kind_cy = title_top - 8.0 - 6.0;
-        let _ = (h, pad);
+        let stat_cy = btn.top as f32 - 16.0 - 8.0;
+        let title_top = stat_cy - 8.0 - 8.0 - 39.0;
+        let kind_cy = title_top - 6.0 - 6.0;
         (kind_cy, title_top, stat_cy)
     }
-    /// 详情页按钮：`i` = 0 播放全部 / 1 随机播放全部 / 2 整组加入歌单。
+    /// 详情页按钮：`i` = 0 播放全部 / 1 随机播放全部 / 2 加入歌单。
     ///
-    /// 设计稿 `.dbtn{height:38px;padding:0 20px;font-size:12px;gap:8px}`，
-    /// `.play-row{margin-top:18px}`；按钮宽度按文字实测（三个按钮文案不同）。
+    /// 原型 v2 `.dbtn{height:38px;padding:0 20px;font-size:12px;gap:8px}`（图标 16）。
     pub(crate) fn detail_btn(&self, i: usize) -> RECT {
         let h = self.detail_hero();
-        let hh = (h.bottom - h.top) as f32;
-        // 设计稿 `.detail-info{padding-bottom:6px}` + `.play-row{margin-top:18px}`
-        let y = h.top as f32 + hh - (self.w * 0.03).clamp(16.0, 26.0).round() - 6.0 - 38.0;
+        let y = h.bottom as f32 - 26.0 - 4.0 - 38.0;
         let w0 = detail_btn_w("播放全部");
         let w1 = detail_btn_w("随机播放全部");
-        let w2 = detail_btn_w("整组加入歌单");
+        let w2 = detail_btn_w("加入歌单");
         let x0 = self.detail_info_x();
         let (x, w) = match i {
             0 => (x0, w0),
@@ -667,64 +692,59 @@ impl Layout {
         };
         rect(x, y, w, 38.0)
     }
-    /// 详情页表头 y（Banner margin-bottom 28 + 标题 22 + margin-bottom 12）
-    pub(crate) fn detail_table_top(&self) -> f32 { self.detail_hero().bottom as f32 + 62.0 }
+    /// 详情页表头 y（Banner margin-bottom 26 + 16/600 标题 ~21 + margin-bottom 10）
+    pub(crate) fn detail_table_top(&self) -> f32 { self.detail_hero().bottom as f32 + 57.0 }
     pub(crate) fn detail_list_top(&self) -> f32 { self.detail_table_top() + THEAD_H }
     pub(crate) fn detail_list_h(&self) -> f32 {
         (self.main_y + self.main_h - 12.0 - self.detail_list_top()).max(0.0)
     }
-    /// 歌单页头部胶囊
+    /// 歌单总览页「新建歌单」主按钮（右上 `.btn.sm`）
     pub(crate) fn pl_new_btn(&self) -> RECT {
-        rect(self.content_right() - 104.0, self.view_top() + PAD_TOP + 22.0, 104.0, 34.0)
+        let w = sm_btn_w("新建歌单", true, true);
+        rect(self.content_right() - w, self.head_actions_y(), w, 30.0)
     }
-    /// 歌单详情头在窄窗下改为两行：标题/统计占第一行，按钮组与筛选框占第二行。
-    /// 否则统计文字会撞上右侧按钮与 200 宽的筛选框（960 宽必现）。
-    pub(crate) fn pl_head_narrow(&self) -> bool { self.content_w() < 840.0 }
-    /// 歌单详情头高度：窄窗两行比标准页头高 48
-    pub(crate) fn pl_head_h(&self) -> f32 {
-        if self.pl_head_narrow() { self.head_h() + 48.0 } else { self.head_h() }
-    }
-    /// 歌单头按钮组顶边：窄窗下移到第二行
-    fn pl_btn_y(&self) -> f32 {
-        let row = if self.pl_head_narrow() { 66.0 } else { 24.0 };
-        self.view_top() + PAD_TOP + row
-    }
+    /// 歌单详情头高度（原型 v2 `.pl-detail-top`：标题 30 + 引导 25 + 筛选框 38 = 93，表格 margin-top 20）
+    pub(crate) fn pl_head_h(&self) -> f32 { 113.0 }
+    /// 歌单头按钮组顶边（`.head-actions{padding-top:6px}`）
+    fn pl_btn_y(&self) -> f32 { self.view_top() + PAD_TOP + 6.0 }
     pub(crate) fn pl_play_all_btn(&self) -> RECT {
-        rect(self.content_right() - 112.0, self.pl_btn_y(), 112.0, 34.0)
+        let w = sm_btn_w("播放全部", true, true);
+        rect(self.content_right() - w, self.pl_btn_y(), w, 30.0)
     }
-    /// 歌单详情页「随机播放」
+    /// 歌单详情页「随机播放」次按钮
     pub(crate) fn pl_shuffle_btn(&self) -> RECT {
         let p = self.pl_play_all_btn();
-        rect(p.left as f32 - 8.0 - 96.0, p.top as f32, 96.0, (p.bottom - p.top) as f32)
+        let w = sm_btn_w("随机播放", false, true);
+        rect(p.left as f32 - 8.0 - w, p.top as f32, w, 30.0)
     }
     pub(crate) fn pl_add_btn(&self) -> RECT {
         let s = self.pl_shuffle_btn();
-        rect(s.left as f32 - 8.0 - 96.0, s.top as f32, 96.0, (s.bottom - s.top) as f32)
+        let w = sm_btn_w("添加歌曲", false, false);
+        rect(s.left as f32 - 8.0 - w, s.top as f32, w, 30.0)
     }
     pub(crate) fn pl_rename_btn(&self) -> RECT {
         let a = self.pl_add_btn();
-        rect(a.left as f32 - 8.0 - 76.0, a.top as f32, 76.0, (a.bottom - a.top) as f32)
+        let w = sm_btn_w("重命名", false, false);
+        rect(a.left as f32 - 8.0 - w, a.top as f32, w, 30.0)
     }
-    pub(crate) fn pl_done_btn(&self) -> RECT { self.pl_play_all_btn() }
+    pub(crate) fn pl_done_btn(&self) -> RECT {
+        let w = sm_btn_w("完成", true, false);
+        rect(self.content_right() - w, self.pl_btn_y(), w, 30.0)
+    }
+    /// 歌单标题文字起点（色条 4 + gap 12）
+    pub(crate) fn pl_title_x(&self) -> f32 { self.content_left() + 16.0 }
     pub(crate) fn pl_title_box(&self) -> RECT {
-        rect(self.content_left(), self.view_top() + PAD_TOP, 320.0, 34.0)
+        let right = self.pl_head_text_right();
+        rect(self.pl_title_x(), self.view_top() + PAD_TOP - 2.0,
+             (right - self.pl_title_x()).clamp(120.0, 320.0), 34.0)
     }
-    /// 歌单详情页筛选输入框：宽窗贴在按钮组左侧；窄窗放到第二行左端。
+    /// 歌单详情页筛选输入框（标题/统计下方，200×30）
     pub(crate) fn pl_filter_box(&self) -> RECT {
-        let r = self.pl_rename_btn();
-        if self.pl_head_narrow() {
-            rect(self.content_left(), r.top as f32 + 2.0, 200.0, 30.0)
-        } else {
-            rect(r.left as f32 - 8.0 - 200.0, r.top as f32 + 2.0, 200.0, 30.0)
-        }
+        rect(self.content_left(), self.view_top() + PAD_TOP + 63.0, 200.0, 30.0)
     }
-    /// 歌单详情头左侧文字（标题 / 统计）的右边界：窄窗到内容右缘，宽窗让开筛选框。
+    /// 歌单详情头左侧文字（标题 / 统计）的右边界：让开右侧按钮组 16px。
     pub(crate) fn pl_head_text_right(&self) -> f32 {
-        if self.pl_head_narrow() {
-            self.content_right()
-        } else {
-            self.pl_filter_box().left as f32 - 12.0
-        }
+        (self.pl_rename_btn().left as f32 - 16.0).max(self.content_left() + 120.0)
     }
     pub(crate) fn pl_rows_top(&self) -> f32 { self.view_top() + PAD_TOP + self.head_h() }
     pub(crate) fn pl_row_h(&self) -> f32 { card_row_h() }
@@ -739,24 +759,24 @@ impl Layout {
     pub(crate) fn pl_max_scroll(&self, n: usize) -> f32 {
         (n as f32 * self.pl_row_h() - self.pl_view_h()).max(0.0)
     }
-    /// 删除键：与行尾箭头同一位置（中心 = 右缘 - 18），悬停时替换箭头显示。
+    /// 删除键：行尾右侧（行 padding 12 + 26 宽按钮），悬停时显示。
     pub(crate) fn pl_delete_btn(&self, i: usize) -> RECT {
         let r = self.pl_row(i);
         let y = r.top as f32 + (self.pl_row_h() - 26.0) * 0.5;
-        rect(r.right as f32 - 18.0 - 13.0, y, 26.0, 26.0)
+        rect(r.right as f32 - 12.0 - 26.0, y, 26.0, 26.0)
     }
 
     // -----------------------------------------------------------------------
     // 设置页（整窗覆盖：侧栏 220 + 内容）
     // -----------------------------------------------------------------------
     pub(crate) fn settings_side_w(&self) -> f32 {
-        (self.w * 0.2).clamp(160.0, 220.0).round()
+        (self.w * 0.2).clamp(170.0, 220.0).round()
     }
     pub(crate) fn settings_pad_top(&self) -> f32 { (self.w * 0.03).clamp(20.0, 34.0).round() }
     pub(crate) fn settings_nav(&self, i: usize) -> RECT {
-        // 设计稿 `.set-side{padding:26px 14px}`、`.set-nav{height:38;margin-bottom:4}`：
-        // 标题 18/700 `padding:0 12px 22px` 占 26 + 18 + 22 = 66 之后开始
-        rect(14.0, 70.0 + i as f32 * 42.0, self.settings_side_w() - 28.0, 38.0)
+        // 原型 v2 `.set-side{padding:24px 12px}`、h2 18/700 `padding:0 10px 20px`，
+        // `.set-nav{height:38px;margin-bottom:2px}` → 导航从 24+24+20 = 68 起，行距 40。
+        rect(12.0, 68.0 + i as f32 * 40.0, self.settings_side_w() - 24.0, 38.0)
     }
     pub(crate) fn settings_close_btn(&self) -> RECT {
         // 设计稿 `.set-close{right:22px;top:22px;32x32}`
@@ -787,20 +807,29 @@ impl Layout {
     // -----------------------------------------------------------------------
     // 其他弹层
     // -----------------------------------------------------------------------
-    pub(crate) fn confirm_card(&self) -> RECT {
-        let (w, h) = (420.0f32, 214.0f32);
-        rect((self.w - w) * 0.5, (self.h - h) * 0.5, w, h)
+    pub(crate) fn confirm_card(&self, check: bool) -> RECT {
+        // 原型 v2 `.modal-card{width:420px;padding:20px;border-radius:14}`：高度随内容
+        let h = if check { 192.0f32 } else { 148.0f32 };
+        rect((self.w - 420.0) * 0.5, (self.h - h) * 0.5, 420.0, h)
     }
-    pub(crate) fn confirm_btn(&self, i: usize) -> RECT {
-        let c = self.confirm_card();
-        let (bw, bh) = if i == 0 { (148.0f32, 36.0f32) } else { (88.0f32, 36.0f32) };
-        let right = c.right as f32 - 20.0;
-        let x = if i == 0 { right - 88.0 - 10.0 - 148.0 } else { right - 88.0 };
-        rect(x, c.bottom as f32 - 20.0 - bh, bw, bh)
+    /// 确认框按钮：`check = true` 用带复选框的卡片；`labels` 为左→右按钮文案，
+    /// 右对齐到卡片右内边距 20、按钮高 34、间距 10、宽度按文字实测。
+    pub(crate) fn confirm_btn(&self, check: bool, labels: &[&str], i: usize) -> RECT {
+        let c = self.confirm_card(check);
+        let n = labels.len();
+        let widths: Vec<f32> = labels.iter().map(|t| modal_btn_w(t)).collect();
+        let total: f32 = widths.iter().sum::<f32>() + 10.0 * (n as f32 - 1.0);
+        let mut x = c.right as f32 - 20.0 - total;
+        let y = c.bottom as f32 - 20.0 - 34.0;
+        for (k, w) in widths.iter().enumerate() {
+            if k == i { return rect(x, y, *w, 34.0); }
+            x += w + 10.0;
+        }
+        rect(x, y, 34.0, 34.0)
     }
     pub(crate) fn confirm_check(&self) -> RECT {
-        let c = self.confirm_card();
-        rect(c.left as f32 + 20.0, c.bottom as f32 - 20.0 - 36.0 - 34.0, 20.0, 20.0)
+        let c = self.confirm_card(true);
+        rect(c.left as f32 + 20.0, c.top as f32 + 103.0, 16.0, 16.0)
     }
     /// 沉浸页返回键（左上）
     pub(crate) fn imm_back_btn(&self) -> RECT { rect(18.0, 16.0, 34.0, 34.0) }
@@ -808,10 +837,10 @@ impl Layout {
     pub(crate) fn imm_lyric_mode_btn(&self) -> RECT {
         rect(self.w - 18.0 - 34.0, self.h - 18.0 - 34.0, 34.0, 34.0)
     }
-    /// 歌词显示模式下拉菜单（贴右下图标键上方、右对齐）
+    /// 歌词显示模式下拉菜单（贴右下图标键上方、右对齐；原型 v2 宽 112）
     pub(crate) fn imm_lyric_menu(&self) -> RECT {
         let b = self.imm_lyric_mode_btn();
-        let w = 104.0;
+        let w = 112.0;
         let h = 6.0 * 2.0 + 3.0 * 34.0;
         let top = (b.top as f32 - 8.0 - h).max(8.0);
         rect(b.right as f32 - w, top, w, h)
@@ -824,45 +853,47 @@ impl Layout {
     }
     /// 沉浸页左栏中心 x
     pub(crate) fn imm_left_cx(&self) -> f32 { self.w * 0.25 }
-    /// 沉浸页封面：返回 (x, y, size)
+    /// 沉浸页封面：返回 (x, y, size)。
+    /// 原型 v2 `.imm-l .art{width:min(252px,52%); border-radius:14; margin-bottom:16px}`。
     pub(crate) fn imm_cover(&self) -> (f32, f32, f32) {
-        let col_w = (self.w * 0.5 - 60.0).max(120.0);
-        let cs = (col_w * 0.54).clamp(120.0, 240.0);
-        // 左栏纵向：封面 / 标题 / 副标题 / 控制 / 进度
-        let stack = cs + 20.0 + 26.0 + 22.0 + 52.0 + 20.0 + 24.0;
+        let col_w = (self.w * 0.5 - 56.0).max(120.0);
+        let cs = (col_w * 0.52).min(252.0);
+        // 左栏纵向：封面 + 16 / 标题 28 / gap 6 / 副标题 16 / gap6+20 / 控制 52 / gap6+20 / 进度行 14
+        let stack = cs + 184.0;
         let top = ((self.h - stack) * 0.5).max(64.0);
         (self.imm_left_cx() - cs * 0.5, top, cs)
     }
     pub(crate) fn imm_title_y(&self) -> f32 {
         let (_, y, cs) = self.imm_cover();
-        y + cs + 20.0 + 13.0
+        y + cs + 16.0 + 14.0
     }
-    pub(crate) fn imm_sub_y(&self) -> f32 { self.imm_title_y() + 24.0 }
-    pub(crate) fn imm_ctrl_y(&self) -> f32 { self.imm_sub_y() + 26.0 + 26.0 }
+    pub(crate) fn imm_sub_y(&self) -> f32 { self.imm_title_y() + 28.0 }
+    pub(crate) fn imm_ctrl_y(&self) -> f32 { self.imm_sub_y() + 8.0 + 6.0 + 20.0 + 26.0 }
     pub(crate) fn imm_play_c(&self) -> (f32, f32) {
         (self.imm_left_cx(), self.imm_ctrl_y())
     }
     pub(crate) fn imm_prev_c(&self) -> (f32, f32) {
-        (self.imm_left_cx() - 66.0, self.imm_ctrl_y())
+        (self.imm_left_cx() - 64.0, self.imm_ctrl_y())
     }
     pub(crate) fn imm_next_c(&self) -> (f32, f32) {
-        (self.imm_left_cx() + 66.0, self.imm_ctrl_y())
+        (self.imm_left_cx() + 64.0, self.imm_ctrl_y())
     }
-    /// 沉浸页进度轨：返回 (x, y, w, h)，播放键下方 gap 20 + 2
+    /// 沉浸页进度轨：返回 (x, y, w, h)。
+    /// 原型 v2 `.imm-progress{width:min(360px,78%);gap:10px;margin-top:20px}` 两侧时间各 32。
     pub(crate) fn imm_progress(&self) -> (f32, f32, f32, f32) {
-        let col_w = (self.w * 0.5 - 60.0).max(160.0);
-        let total = (col_w * 0.72).min(340.0);
-        let w = (total - 80.0).max(80.0);
-        let y = self.imm_ctrl_y() + 26.0 + 22.0;
-        (self.imm_left_cx() - total * 0.5 + 40.0, y, w, 3.0)
+        let col_w = (self.w * 0.5 - 56.0).max(160.0);
+        let total = (col_w * 0.78).min(360.0);
+        let w = (total - 2.0 * (32.0 + 10.0)).max(80.0);
+        let y = self.imm_ctrl_y() + 59.0 - 1.5;
+        (self.imm_left_cx() - total * 0.5 + 42.0, y, w, 3.0)
     }
-    /// 沉浸页歌词列（右栏 padding 40px 12% 40px 4%：宽 = 半屏 - 4% - 12%）
-    pub(crate) fn imm_lyric_x(&self) -> f32 { self.w * 0.52 }
-    pub(crate) fn imm_lyric_w(&self) -> f32 { self.w * 0.42 }
-    /// 沉浸页歌词区顶部：比封面顶略高一些（140）
-    pub(crate) fn imm_lyric_top(&self) -> f32 { 140.0_f32.min(self.h * 0.35).max(30.0) }
-    /// 沉浸页歌词区底部：原本贴底 30，再往上收 50
-    pub(crate) fn imm_lyric_bottom(&self) -> f32 { (self.h - 80.0).max(self.imm_lyric_top() + 52.0) }
+    /// 沉浸页歌词列（右栏 padding: 120px 10% 72px 3%）
+    pub(crate) fn imm_lyric_x(&self) -> f32 { self.w * 0.515 }
+    pub(crate) fn imm_lyric_w(&self) -> f32 { self.w * 0.435 }
+    /// 沉浸页歌词区顶部（原型 v2 padding-top 120）
+    pub(crate) fn imm_lyric_top(&self) -> f32 { 120.0_f32.min(self.h * 0.35).max(30.0) }
+    /// 沉浸页歌词区底部（原型 v2 padding-bottom 72）
+    pub(crate) fn imm_lyric_bottom(&self) -> f32 { (self.h - 72.0).max(self.imm_lyric_top() + 52.0) }
     /// 当前播放歌词所在中线：整窗垂直居中（上下留白只管可见范围，不挪动高亮行）
     pub(crate) fn imm_lyric_mid(&self) -> f32 { self.h * 0.5 }
     /// 多选浮动条
@@ -878,8 +909,9 @@ impl Layout {
         rect(x, b.top as f32 + 7.0, bw, 30.0)
     }
     pub(crate) fn empty_add_btn(&self) -> RECT {
+        let w = sm_btn_w("添加音乐文件夹", true, true);
         let mid = self.main_y + self.main_h * 0.5;
-        rect(self.main_x + self.main_w * 0.5 - 84.0, mid + 42.0, 168.0, 40.0)
+        rect(self.main_x + self.main_w * 0.5 - w * 0.5, mid + 30.0, w, 30.0)
     }
     /// 内容区头部右上：定位键（不是设计稿的主要元素，保留能力）
     pub(crate) fn locate_btn(&self) -> RECT {
@@ -901,15 +933,22 @@ impl Layout {
         rect(self.bar_x, self.bar_y - 2.0, self.bar_w, self.bar_h + 2.0)
     }
 
-    /// 右键菜单
-    pub(crate) fn ctx_rect(&self, x: f32, y: f32, n: usize) -> RECT {
+    /// 右键菜单（`n_items` 个动作 + `n_seps` 条分隔线，padding 6）
+    pub(crate) fn ctx_rect(&self, x: f32, y: f32, n_items: usize, n_seps: usize) -> RECT {
         let w = CTX_W;
-        let h = n as f32 * CTX_ITEM_H + 12.0;
+        let h = n_items as f32 * CTX_ITEM_H + n_seps as f32 * CTX_SEP_H + 12.0;
         rect(x.min(self.w - w - 8.0).max(8.0), y.min(self.h - h - 8.0).max(8.0), w, h)
     }
-    pub(crate) fn ctx_item(&self, menu: RECT, i: usize) -> RECT {
-        rect(menu.left as f32 + 6.0, menu.top as f32 + 6.0 + i as f32 * CTX_ITEM_H,
-             (menu.right - menu.left) as f32 - 12.0, CTX_ITEM_H)
+    /// 第 i 个动作项矩形：`sep_after` 表示分隔线插在第几项之后（`i > k` 时整行下移一格）。
+    pub(crate) fn ctx_item(&self, menu: RECT, i: usize, sep_after: Option<usize>) -> RECT {
+        let extra = if sep_after.is_some_and(|k| i > k) { CTX_SEP_H } else { 0.0 };
+        let y = menu.top as f32 + 6.0 + i as f32 * CTX_ITEM_H + extra;
+        rect(menu.left as f32 + 6.0, y, (menu.right - menu.left) as f32 - 12.0, CTX_ITEM_H)
+    }
+    /// 分隔线矩形（1px 线，左右内缩 4）
+    pub(crate) fn ctx_sep(&self, menu: RECT, after_items: usize) -> RECT {
+        let y = menu.top as f32 + 6.0 + after_items as f32 * CTX_ITEM_H + 5.0;
+        rect(menu.left as f32 + 10.0, y, (menu.right - menu.left) as f32 - 20.0, 1.0)
     }
 
     /// Toast / OSD 轻提示卡片：水平居中、贴在底栏上方。
@@ -954,24 +993,41 @@ pub(crate) struct QueueCols {
 }
 
 /// 按钮内容几何常量：`widgets::button` 与按钮宽度测量共用同一组数字，
-/// 避免"测量按图标 14 + gap 7、绘制按 14 + gap 6"错开 1–2px。
+/// 避免"测量按图标 + gap、绘制按另一组"错开 1–2px。
+/// 原型 v2：`.btn svg{14; gap 7}`，`.dbtn svg{16; gap 8}`。
 pub(crate) const BTN_ICON: f32 = 14.0;
-pub(crate) const BTN_GAP: f32 = 6.0;
-/// 图标 + 间距占用的宽度（`widgets::button_content` 的总宽就是 文字宽 + 这个值）
+pub(crate) const BTN_GAP: f32 = 7.0;
+/// 图标 + 间距占用的宽度（`widgets::button_content` 小/中号按钮的总宽就是 文字宽 + 这个值）
 pub(crate) const BTN_ICON_GAP: f32 = BTN_ICON + BTN_GAP;
+pub(crate) const BTN_ICON_LG: f32 = 16.0;
+pub(crate) const BTN_GAP_LG: f32 = 8.0;
 pub(crate) const BTN_PAD_X_LG: f32 = 20.0;
 
-/// 胶囊按钮宽度：`padding + 图标 + gap + 实测文字 + padding`。
-/// 文字宽度必须实测，否则「播放」和「查看专辑」共用一个宽度必然有一个偏。
-pub(crate) fn btn_w(text: &str, pad_x: f32) -> f32 {
-    let tw = crate::render::gfx::measure_w(text, crate::theme::scale::F_SM,
-                                          crate::theme::scale::W_BOLD);
-    (pad_x + BTN_ICON_GAP + tw + pad_x).max(72.0)
+/// 胶囊按钮宽度：`padding*2 + 图标+间距 + 实测文字`（向上取整到像素）。
+pub(crate) fn pill_w(text: &str, fs: i32, wt: i32, pad_x: f32, icon_w: f32) -> f32 {
+    let tw = crate::render::gfx::measure_w(text, fs, wt);
+    (pad_x * 2.0 + icon_w + tw).ceil()
+}
+/// 小号按钮（`.btn.sm`：高 30、padding 0 13、字号 11、主 700 / 次 500）。
+pub(crate) fn sm_btn_w(text: &str, primary: bool, icon: bool) -> f32 {
+    let wt = if primary { crate::theme::scale::W_BOLD } else { crate::theme::scale::W_MED };
+    pill_w(text, crate::theme::scale::F_XS, wt, 13.0, if icon { BTN_ICON_GAP } else { 0.0 })
+}
+/// 页内工具胶囊（`.tool-btn`：高 30、padding 0 13、图标 13 + gap 6、字号 11）。
+pub(crate) fn tool_btn_w(text: &str) -> f32 {
+    let tw = crate::render::gfx::measure_w(text, crate::theme::scale::F_XS,
+                                          crate::theme::scale::W_REG);
+    (26.0 + 13.0 + 6.0 + tw).ceil()
+}
+/// 确认框按钮宽度（`.modal-actions button{padding:0 18px;font-size:12px;font-weight:600}`）。
+pub(crate) fn modal_btn_w(text: &str) -> f32 {
+    pill_w(text, crate::theme::scale::F_SM, crate::theme::scale::W_SEMI, 18.0, 0.0)
 }
 
-/// 详情页按钮宽度：设计稿 `padding:0 20px` + 图标 14 + `gap` + 实测文字。
+/// 详情页按钮宽度：原型 v2 `.dbtn{padding:0 20px}` + 图标 16 + `gap 8` + 实测文字。
 pub(crate) fn detail_btn_w(text: &str) -> f32 {
-    btn_w(text, BTN_PAD_X_LG).max(84.0)
+    pill_w(text, crate::theme::scale::F_SM, crate::theme::scale::W_BOLD,
+           BTN_PAD_X_LG, BTN_ICON_LG + BTN_GAP_LG).max(84.0)
 }
 
 pub(crate) fn rect_hit(r: &RECT, x: f32, y: f32) -> bool {
@@ -1080,9 +1136,9 @@ mod tests {
             let l = Layout::new(w, 800.0);
             let left_right = l.bar_text_right();
             let (px, _, pw, _) = l.progress();
-            let (left_time_x, right_cx) = l.progress_time_x();
+            let (left_time_x, right_right) = l.progress_time_x();
             let center_left = (left_time_x - 34.0).min(px);
-            let center_right = (right_cx + 17.0).max(px + pw);
+            let center_right = right_right.max(px + pw);
             let (vx, _, _, _) = l.volume(true);
             let (vbx, _) = l.vol_btn_c();
             let right_left = vx.min(vbx - 15.0);
@@ -1093,62 +1149,78 @@ mod tests {
         }
     }
 
-    /// 歌单详情头在窄窗与宽窗下都不重叠：筛选框与按钮组按行分隔，文字区右界
-    /// 留足空间，表格头落在按钮组下方。
+    /// 歌单详情头（`.pl-detail-top`）在任何窗宽下都不重叠：左侧色条 + 标题 + 统计 + 筛选框，
+    /// 右侧 重命名 → 添加歌曲 → 随机播放 → 播放全部。
     #[test]
     fn playlist_header_fits_at_narrow_and_wide_windows() {
         for w in [960.0, 1200.0, 1600.0] {
             let l = Layout::new(w, 800.0);
             let f = l.pl_filter_box();
             let r = l.pl_rename_btn();
+            let a = l.pl_add_btn();
+            let s = l.pl_shuffle_btn();
             let p = l.pl_play_all_btn();
-            // 筛选框在内容区内
             assert!(f.left as f32 >= l.content_left(), "w={w} filter leaves left");
             assert!(f.right as f32 <= l.content_right(), "w={w} filter leaves right");
-            // 按钮按 随机 → 添加 → 重命名 → 播放全部 排开
-            let s = l.pl_shuffle_btn();
-            let a = l.pl_add_btn();
             assert!(r.right <= a.left && a.right <= s.left && s.right <= p.left, "w={w} buttons overlap");
             assert!(p.right as f32 <= l.content_right(), "w={w} buttons leave content");
-            // 筛选框不与按钮重叠：窄窗与按钮同在第二行但靠左，宽窗在按钮组左侧
-            if l.pl_head_narrow() {
-                assert!(f.right < r.left, "w={w} narrow filter overlaps buttons");
-                assert!(f.top >= r.top && f.bottom <= r.bottom,
-                        "w={w} narrow filter must sit on the button row");
-            } else {
-                assert!(f.right <= r.left, "w={w} filter overlaps buttons");
-            }
+            assert_eq!(r.top, a.top);
+            assert_eq!(a.top, s.top);
+            assert_eq!(s.top, p.top);
+            // 筛选框在标题/统计下方，不与按钮组同一行
+            assert!(f.top > p.bottom, "w={w} filter must sit below the title row");
             // 文字区至少留出 220
             let tr = l.pl_head_text_right();
             assert!(tr - l.content_left() >= 220.0, "w={w} text area too narrow: {}", tr - l.content_left());
-            // 表格头在按钮组之下且留出空隙
+            // 表格头在筛选框与按钮组之下，留出 16px 以上
             let table = l.table_top(View::Playlist(0));
+            assert!(table >= f.bottom as f32 + 16.0, "w={w} table too close to filter");
             assert!(table >= p.bottom as f32 + 16.0, "w={w} table too close to buttons");
-            assert!(table >= f.top as f32 - 14.0);
             // 添加页与详情页共用同一页头高度
             assert_eq!(l.table_top(View::PlaylistAdd(0)), table);
         }
     }
 
-    /// 删除键与行尾箭头共用同一位置，不会两个图标叠在一起。
+    /// 删除键在行尾右侧（padding 12 + 26 宽），悬停时显示，不再画常显箭头。
     #[test]
-    fn playlist_delete_btn_replaces_the_chevron() {
+    fn playlist_delete_btn_sits_at_row_end() {
         for w in [960.0, 1200.0] {
             let l = Layout::new(w, 800.0);
             for i in 0..3 {
                 let d = l.pl_delete_btn(i);
                 let r = l.pl_row(i);
-                assert!((d.left + d.right) as f32 * 0.5 == r.right as f32 - 18.0);
+                assert!((d.right as f32 - (r.right as f32 - 12.0)).abs() < 1.0);
                 assert!(d.top >= r.top && d.bottom <= r.bottom);
             }
         }
     }
 
-    /// 按钮宽度测量与绘制共用同一组常量（图标 14 + gap 6）。
+    /// 首页页头：「歌手」次按钮与「播放全部」主按钮在标题右侧、互不重叠且在内容区内。
+    #[test]
+    fn home_head_actions_fit_inside_content() {
+        for w in [960.0, 1200.0, 1600.0] {
+            let l = Layout::new(w, 800.0);
+            let a = l.home_artists_btn();
+            let p = l.play_all_btn();
+            assert!(a.left as f32 >= l.content_left(), "w={w} artists button leaves content");
+            assert!(a.right + 8 <= p.left, "w={w} home buttons overlap");
+            assert!(p.right as f32 <= l.content_right(), "w={w} play-all leaves content");
+            assert_eq!(a.top, p.top);
+            // 网格工具胶囊在页头右侧
+            let g0 = l.grid_tool_btn(0);
+            let g1 = l.grid_tool_btn(1);
+            assert!(g0.right + 8 <= g1.left, "w={w} tool buttons overlap");
+            assert!(g1.right as f32 <= l.content_right(), "w={w} tool buttons leave content");
+            assert!(g0.left as f32 >= l.content_left());
+        }
+    }
+
+    /// 按钮宽度测量与绘制共用同一组常量（`.btn` 图标 14 + gap 7，`.dbtn` 图标 16 + gap 8）。
     #[test]
     fn button_geometry_constants_are_shared() {
         assert_eq!(BTN_ICON + BTN_GAP, BTN_ICON_GAP);
-        assert_eq!(BTN_ICON_GAP, 20.0);
+        assert_eq!(BTN_ICON_GAP, 21.0);
+        assert_eq!(BTN_ICON_LG + BTN_GAP_LG, 24.0);
         assert_eq!(BTN_PAD_X_LG, 20.0);
     }
 

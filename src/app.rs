@@ -312,25 +312,7 @@ pub(crate) fn reload_library(state: &Rc<RefCell<State>>, audio: &Audio, canvas: 
 pub(crate) fn play_at(state: &Rc<RefCell<State>>, audio: &Audio, idx: usize) {
     let mut s = state.borrow_mut();
     if !s.is_alive(idx) { return; }
-    // 按曲目续播：切走前把上一首的当前进度记进路径表；下一首只有换了曲目才取续播点
-    let old_current = s.current;
-    let live = audio.shared.elapsed_ms();
-    if let Some(old) = old_current {
-        if old != idx {
-            if let Some(t) = s.tracks.get(old) {
-                let (path, dur) = (t.path.clone(), t.duration);
-                let ms = s.shown_elapsed_ms(live);
-                s.remember_position(&path, ms, dur);
-            }
-        }
-    }
-    let saved_ms = if s.cfg.resume_position && old_current != Some(idx) {
-        s.tracks.get(idx)
-            .map(|t| s.saved_position(&t.path, t.duration))
-            .unwrap_or(0)
-    } else {
-        0
-    };
+    // 点歌 / 切歌永远从头播放；续播只在启动恢复上次退出状态时生效（见 toggle_play）
     // 队列只跟着「从哪个列表开始播放」走：点到的歌已经在队列里（自动续播、
     // 上一首/下一首、在队列页点行）就不动它；点的是队列外的歌，才按当前列表重建。
     // 以前用 queue_key != context_key 判断，导致切视图后下一首自动播放就把队列
@@ -379,7 +361,7 @@ pub(crate) fn play_at(state: &Rc<RefCell<State>>, audio: &Audio, idx: usize) {
     audio.shared.reset_for_track();
     audio.shared.set_rg(rg);
     audio.shared.playing.store(true, Ordering::Relaxed);
-    let _ = audio.tx.send(crate::audio::DecodeTask { gen, path, start_ms: saved_ms });
+    let _ = audio.tx.send(crate::audio::DecodeTask { gen, path, start_ms: 0 });
     unsafe { crate::tray::set_tip(crate::l_hwnd(), &tip); }
     }
 
@@ -390,8 +372,8 @@ fn resume_target(playing: bool, enabled: bool, resume_ms: u64, current: Option<u
     current.map(|ti| (ti, resume_ms))
 }
 
-/// 播放 / 暂停。若刚从配置恢复、音频线程还没加载过曲目，先按**恢复位置**起播，
-/// 否则只翻转 `playing`（普通暂停 / 继续）。
+/// 播放 / 暂停。若刚从配置恢复、音频线程还没加载过曲目，先按**启动恢复位置**起播，
+/// 否则只翻转 `playing`（普通暂停 / 继续）。点歌不会使用任何按曲目记录的位置。
 /// 调用方必须不持有 `State` 借用。
 pub(crate) fn toggle_play(state: &Rc<RefCell<State>>, audio: &Audio) {
     let playing = audio.shared.playing.load(Ordering::Relaxed);
@@ -404,16 +386,6 @@ pub(crate) fn toggle_play(state: &Rc<RefCell<State>>, audio: &Audio) {
             play_at(state, audio, ti);
             audio.shared.seek(ms);
             return;
-        }
-    } else {
-        // 暂停时记住当前曲目的播放进度（按曲目续播）
-        let live = audio.shared.elapsed_ms();
-        let mut s = state.borrow_mut();
-        if let Some(t) = s.current.and_then(|i| s.tracks.get(i)) {
-            let (path, dur) = (t.path.clone(), t.duration);
-            let ms = s.shown_elapsed_ms(live);
-            s.remember_position(&path, ms, dur);
-            s.cfg.save();
         }
     }
     audio.shared.playing.store(!playing, Ordering::Relaxed);

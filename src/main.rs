@@ -266,7 +266,7 @@ fn main() {
         hover_row: None, hover_nav: 0, hover_btn: 0,
         hover_search_artist: None, hover_search_album: None,
         hover_pl: None, hover_side_pl: None, renaming: None,
-        ctx: None, ctx_kind: Default::default(), hover_ctx: None,
+        ctx: None, ctx_kind: Default::default(), ctx_target: None, hover_ctx: None,
         queue: Vec::new(), shuffle: Vec::new(), shuffle_pos: 0,
         play_mode: PlayMode::from_str(effective_mode),
         folder_filter: None,

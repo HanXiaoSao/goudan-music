@@ -145,22 +145,7 @@ pub(crate) unsafe fn elevate(
     radius: f32,
     level: Level,
 ) {
-    elevate_impl(g, x, y, w, h, radius, level, None);
-}
-
-/// 强调色投影：只给小面积的 Logo 与播放键用（设计稿 `rgba(124,92,255,.3/.35)`）。
-/// 颜色跟随当前强调色（`theme::shadow_accent`），不写死紫色。
-pub(crate) unsafe fn elevate_accent(
-    g: *mut c_void,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    radius: f32,
-    max_a: u8,
-) {
-    elevate_impl(g, x, y, w, h, radius, Level::Card,
-                 Some((th().shadow_accent, max_a)));
+    elevate_impl(g, x, y, w, h, radius, level);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -172,12 +157,11 @@ unsafe fn elevate_impl(
     h: f32,
     radius: f32,
     level: Level,
-    tint: Tint,
-) {
+    ) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
-    let bmp = texture(radius, level, tint);
+    let bmp = texture(radius, level, None);
     if bmp.is_null() {
         return;
     }

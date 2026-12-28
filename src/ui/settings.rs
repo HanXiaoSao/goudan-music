@@ -82,7 +82,7 @@ const LOOK_DETAIL: [(u8, &str, &str); 2] = [
     (ids::SET_ROUNDED, "窗口圆角", "Windows 11 下使用系统圆角边框"),
 ];
 const PLAY_BEHAVIOR: [(u8, &str, &str); 3] = [
-    (ids::SET_RESUME_POS, "恢复上次播放位置", "重新打开曲目时从上次的位置继续"),
+    (ids::SET_RESUME_POS, "恢复上次播放位置", "重新启动软件时恢复上次退出时的曲目与进度；点歌从头播放"),
     (ids::SET_AUTO_NEXT, "自动播放下一首", "当前曲目结束后自动接续播放"),
     (ids::SET_REMEMBER_MODE, "记住播放模式", "重启后保留上次使用的播放模式"),
 ];
@@ -111,8 +111,9 @@ fn look_detail_switch_btn(l: &Layout, y0: f32, i: usize) -> RECT {
 fn accent_center(l: &Layout, y0: f32, i: usize) -> (f32, f32) {
     let x = l.settings_main_x();
     let w = l.settings_card_w();
-    let x0 = x + w - 22.0 - (5.0 * 22.0 + 4.0 * 10.0);
-    (x0 + 11.0 + i as f32 * 32.0, look_accent_y(y0) + 78.0)
+    // 原型 v2 `.swatches{gap:12px}`、24px 圆点：5*24 + 4*12 = 168，右对齐 22
+    let x0 = x + w - 22.0 - (5.0 * 24.0 + 4.0 * 12.0);
+    (x0 + 12.0 + i as f32 * 36.0, look_accent_y(y0) + 78.0)
 }
 fn settings_accent_btn(l: &Layout, y0: f32, i: usize) -> RECT {
     let (cx, cy) = accent_center(l, y0, i);
@@ -227,8 +228,8 @@ pub(crate) unsafe fn draw_settings(g: *mut c_void, hdc: HDC, s: &State, l: &Layo
     fill_round(g, 0.0, 0.0, l.settings_side_w(), l.h, 0.0, g_side());
     fill_round(g, l.settings_side_w() - 1.0, 0.0, 1.0, l.h, 0.0, g_line());
 
-    // 侧栏标题（设计稿 `.set-side h2{font-size:18px;padding:0 12px 22px}`）
-    label(hdc, "设置", 26.0, 37.0, 120.0, c_text(), F_3XL, W_BOLD);
+    // 侧栏标题（原型 v2 `.set-side{padding:24px 12px}`、h2 18/700 `padding:0 10px 20px`）
+    label(hdc, "设置", 22.0, 36.0, 120.0, c_text(), 18, W_BOLD);
 
     for (i, (page, title, icon)) in pages().iter().enumerate() {
         let r = l.settings_nav(i);
@@ -239,15 +240,13 @@ pub(crate) unsafe fn draw_settings(g: *mut c_void, hdc: HDC, s: &State, l: &Layo
             let fill = if active { g_sel_bg() } else { widgets::hover_fill(true) };
             if fill != 0 {
                 fill_round(g, r.left as f32, r.top as f32, (r.right - r.left) as f32,
-                           (r.bottom - r.top) as f32, 9.0, fill);
+                           (r.bottom - r.top) as f32, R_MD, fill);
             }
         }
-        if active {
-            fill_round(g, r.left as f32 + 2.0, cy - 8.0, 3.0, 16.0, 1.5, g_accent());
-        }
-        draw_icon(g, hdc, *icon, r.left as f32 + 12.0 + 8.5, cy, 17.0,
-                  if active { crate::theme::g_accent_text() } else { g_mute() });
-        label(hdc, title, r.left as f32 + 41.0, cy, 120.0,
+        // `.set-nav{padding:0 10px;gap:12px}`：图标 17 在 10..27，文字从 10+17+12 = 39 起
+        draw_icon(g, hdc, *icon, r.left as f32 + 10.0 + 8.5, cy, 17.0,
+                  if active { g_accent() } else { g_mute() });
+        label(hdc, title, r.left as f32 + 39.0, cy, 120.0,
               if active { c_text() } else { c_text2() }, F_MD,
               if active { W_SEMI } else { W_REG });
     }
@@ -278,8 +277,6 @@ pub(crate) unsafe fn draw_settings(g: *mut c_void, hdc: HDC, s: &State, l: &Layo
         PAGE_AUDIO => draw_audio(g, hdc, s, x, top, l),
         _ => draw_about(g, hdc, s, x, top, l),
     }
-    // 统一卡片标题左侧强调色小节标（几何与上方标题行一致）
-    draw_card_eyebrows(g, s, l, x, top);
     clip_end(g, hdc, clip);
     let view_h = (v.bottom - v.top) as f32;
     let max = max_scroll(s, l);
@@ -289,48 +286,10 @@ pub(crate) unsafe fn draw_settings(g: *mut c_void, hdc: HDC, s: &State, l: &Layo
                            s.scroll_fade, s.scroll_hover);
 }
 
-/// 在每张带标题的设置卡片左内边距里补一条细强调色竖标。
-/// 标题文字原本从 `x+20` 开始，竖标放在 `x+8`，与文字保持 9px 间距不重叠。
-unsafe fn draw_card_eyebrows(g: *mut c_void, s: &State, _l: &Layout, x: f32, y: f32) {
-    let mut ys: Vec<f32> = Vec::new();
-    match s.settings_page {
-        PAGE_LIBRARY => {
-            let n = s.cfg.folders.len();
-            ys.push(lib_folders_y(y) + 26.0);
-            ys.push(lib_scan_y(y, n) + 26.0);
-            ys.push(lib_stats_y(y, n) + 24.0);
-        }
-        PAGE_LOOK => {
-            ys.push(look_theme_y(y) + 26.0);
-            ys.push(look_accent_y(y) + 26.0);
-            ys.push(look_detail_y(y) + 26.0);
-        }
-        PAGE_PLAYBACK => {
-            ys.push(y + HEAD_H + 26.0);
-            ys.push(play_mode_y(y) + 26.0);
-            ys.push(play_fade_y(y) + 26.0);
-            ys.push(play_close_y(y) + 26.0);
-            ys.push(play_hotkeys_y(y) + 26.0);
-        }
-        PAGE_AUDIO => {
-            ys.push(audio_y(y) + 26.0);
-            ys.push(audio_gain_y(y) + 26.0);
-        }
-        _ => {
-            // 关于页底部「支持的格式」卡片
-            let base = y + HEAD_H;
-            ys.push(base + 210.0 + 18.0 + 26.0);
-        }
-    }
-    for cy in ys {
-        fill_round(g, x + 8.0, cy - 6.5, 3.0, 13.0, 1.5, g_accent());
-    }
-}
-
-/// 页头：标题 + 说明（设计稿 h3 20/700 顶 0；lead 12/t3 margin-top 6）
+/// 页头：标题 + 说明（`h3` 23/700；lead 12/t3 margin-top 6）
 unsafe fn page_head(hdc: HDC, x: f32, y: f32, title: &str, sub: &str, w: f32) {
     label(hdc, title, x, y + 13.0, w, c_text(), F_4XL, W_BOLD);
-    label(hdc, sub, x, y + 42.0, w, c_text2(), F_SM, W_REG);
+    label(hdc, sub, x, y + 42.0, w, c_mute(), F_SM, W_REG);
 }
 
 /// 设置卡片内部左右内边距（设计稿 `.panel{padding:20px 22px}`）。
@@ -516,15 +475,14 @@ unsafe fn draw_look(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: &Lay
         let (cx, cyy) = accent_center(l, y, i);
         let hot = s.hover_btn == ids::SET_ACCENT_BASE + i as u8;
         if s.accent_idx == i as u8 {
-            // box-shadow: 0 0 0 2px panel, 0 0 0 4px t2
-            fill_round(g, cx - 15.0, cyy - 15.0, 30.0, 30.0, 15.0, g_text2());
-            fill_round(g, cx - 13.0, cyy - 13.0, 26.0, 26.0, 13.0, g_panel());
+            // `.swatches button.on::after{inset:-4px;border:2px solid t2}`：32 外环 + 2px 间隙 + 24 圆点
+            fill_round(g, cx - 16.0, cyy - 16.0, 32.0, 32.0, 16.0, g_text2());
+            fill_round(g, cx - 14.0, cyy - 14.0, 28.0, 28.0, 14.0, g_panel());
         } else if hot {
-            // 悬停外环：弱一档，提示可点
-            fill_round(g, cx - 14.0, cyy - 14.0, 28.0, 28.0, 14.0, ga(96, th().t2));
-            fill_round(g, cx - 12.5, cyy - 12.5, 25.0, 25.0, 12.5, g_panel());
+            fill_round(g, cx - 15.0, cyy - 15.0, 30.0, 30.0, 15.0, ga(96, th().t2));
+            fill_round(g, cx - 13.5, cyy - 13.5, 27.0, 27.0, 13.5, g_panel());
         }
-        fill_round(g, cx - 11.0, cyy - 11.0, 22.0, 22.0, 11.0, ga(255, c.main));
+        fill_round(g, cx - 12.0, cyy - 12.0, 24.0, 24.0, 12.0, ga(255, c.main));
     }
 
     // 界面细节
@@ -741,7 +699,7 @@ unsafe fn draw_about(g: *mut c_void, hdc: HDC, _s: &State, x: f32, y: f32, l: &L
         label(hdc, k, x + 20.0, ry + 10.0, 120.0, c_text(), F_SM, W_MED);
         let vw = text_w(hdc, v, F_10, W_REG) as f32;
         fill_round(g, x + w - 24.0 - vw - 18.0, ry + 1.0, vw + 18.0, 20.0, 10.0,
-                   ga(46, th().accent));
+                   th().accent_soft);
         text_center_y(hdc, v, x + w - 24.0 - vw - 9.0, ry + 11.0,
                       crate::theme::c_accent_text(), F_10, W_REG);
     }

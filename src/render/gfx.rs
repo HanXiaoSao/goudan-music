@@ -7,9 +7,10 @@ use std::sync::OnceLock;
 use winapi::ctypes::c_void;
 use winapi::shared::windef::{HDC, HGDIOBJ, RECT, SIZE};
 use winapi::um::wingdi::{
-    CreateFontW, CreateSolidBrush, DeleteObject, GetGlyphIndicesW, GetTextExtentPoint32W,
-    GetTextFaceW, SelectObject, SetBkMode, SetTextColor, TextOutW, SaveDC, RestoreDC,
-    IntersectClipRect,
+    CreateFontW, CreateSolidBrush, DeleteObject, GetGlyphIndicesW, GetGlyphOutlineW,
+    GetTextExtentPoint32W, GetTextFaceW, GetTextMetricsW, SelectObject, SetBkMode, SetTextColor,
+    TextOutW, SaveDC, RestoreDC, IntersectClipRect, FIXED, GDI_ERROR, GGO_METRICS, GLYPHMETRICS,
+    MAT2, TEXTMETRICW,
 };
 use winapi::um::winuser::{DrawTextW, FillRect, GetDC, ReleaseDC, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER};
 
@@ -49,8 +50,6 @@ pub(crate) fn GdipDeleteBrush(brush: *mut c_void) -> i32;
     pub(crate) fn GdipClosePathFigure(path: *mut c_void) -> i32;
     pub(crate) fn GdipFillPath(g: *mut c_void, brush: *mut c_void, path: *mut c_void) -> i32;
     pub(crate) fn GdipDeletePath(path: *mut c_void) -> i32;
-    pub(crate) fn GdipDrawLine(g: *mut c_void, pen: *mut c_void,
-                    x1: f32, y1: f32, x2: f32, y2: f32) -> i32;
     pub(crate) fn GdipSetClipRect(g: *mut c_void, x: f32, y: f32, w: f32, h: f32, combine: i32) -> i32;
     pub(crate) fn GdipSetClipPath(g: *mut c_void, path: *mut c_void, combine: i32) -> i32;
     pub(crate) fn GdipResetClip(g: *mut c_void) -> i32;
@@ -86,10 +85,6 @@ pub(crate) fn GdipDeleteBrush(brush: *mut c_void) -> i32;
         color1: u32, color2: u32, wrap: i32, brush: *mut *mut c_void,
     ) -> i32;
     pub(crate) fn GdipSetLineWrapMode(brush: *mut c_void, wrap: i32) -> i32;
-    /// 多色标（三停）渐变：Hero / 详情 Banner 用中间色让品牌主色占主导。
-    pub(crate) fn GdipSetLinePresetBlend(
-        brush: *mut c_void, colors: *const u32, positions: *const f32, count: i32,
-    ) -> i32;
 }
 
 #[repr(C)]
@@ -269,15 +264,14 @@ pub(crate) unsafe fn fill_round_grad_v(
     fill_round_linear(g, x, y, w, h, r, p1, p2, top, bottom);
 }
 
-/// 三段线性渐变（CSS 角度语义：0° 向上、90° 向右、110° 向右下）。
+/// 任意 CSS 角度的两端线性渐变（0° 向上、90° 向右、130° 向右下）。
 ///
-/// 端点为深一档主色，中间为主色，末端为副色——与设计稿
-/// `linear-gradient(110deg, 深紫 0%, 紫 38%, 青 130%)` 同构。
-/// `GdipSetLinePresetBlend` 失败时退回两端渐变，不会整块消失。
+/// 原型 v2 的详情 Banner（`linear-gradient(130deg, A, B)`）与封面占位
+/// （`linear-gradient(150deg, cover_top, cover_empty)`）都用它。
 #[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn fill_round_grad3(
+pub(crate) unsafe fn fill_round_grad_angle(
     g: *mut c_void, x: f32, y: f32, w: f32, h: f32, r: f32,
-    deg: f32, c0: u32, c1: u32, c2: u32,
+    deg: f32, from: u32, to: u32,
 ) {
     if w <= 0.0 || h <= 0.0 {
         return;
@@ -288,23 +282,7 @@ pub(crate) unsafe fn fill_round_grad3(
     let (cx, cy) = (x + w * 0.5, y + h * 0.5);
     let p1 = PointF { x: cx - dx * half, y: cy - dy * half };
     let p2 = PointF { x: cx + dx * half, y: cy + dy * half };
-    let mut brush: *mut c_void = ptr::null_mut();
-    if GdipCreateLineBrush(&p1, &p2, c0, c2, 0, &mut brush) != 0 || brush.is_null() {
-        return;
-    }
-    GdipSetLineWrapMode(brush, 0);
-    let colors = [c0, c1, c2];
-    let positions = [0.0f32, 0.42, 1.0];
-    // 失败时保持两端渐变（c0 → c2）
-    GdipSetLinePresetBlend(brush, colors.as_ptr(), positions.as_ptr(), 3);
-    if r <= 0.01 {
-        GdipFillRectangle(g, brush, x, y, w, h);
-    } else {
-        let path = rounded_path(x, y, w, h, r);
-        GdipFillPath(g, brush, path);
-        GdipDeletePath(path);
-    }
-    GdipDeleteBrush(brush);
+    fill_round_linear(g, x, y, w, h, r, p1, p2, from, to);
 }
 
 pub(crate) unsafe fn fill_round(g: *mut c_void, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
@@ -327,6 +305,18 @@ pub(crate) unsafe fn fill_round(g: *mut c_void, x: f32, y: f32, w: f32, h: f32, 
 // ---------------------------------------------------------------------------
 thread_local! {
     static ICON_FONTS: RefCell<HashMap<i32, usize>> = RefCell::new(HashMap::new());
+    /// 字形墨迹框拟合结果：`(码位, 请求像素)` → 实际绘制字号与墨迹中心。
+    static ICON_FIT: RefCell<HashMap<(u16, i32), Option<GlyphFit>>> = RefCell::new(HashMap::new());
+}
+
+/// 图标字形的视觉尺寸归一结果。
+#[derive(Clone, Copy)]
+struct GlyphFit {
+    /// 真正用于 `CreateFontW` 的像素字号（按墨迹最大边反推）。
+    px: i32,
+    /// 字符格原点 → 墨迹中心的偏移（设备像素）。
+    center_x: f32,
+    center_y: f32,
 }
 
 unsafe fn face_available(name: &str) -> bool {
@@ -392,23 +382,98 @@ fn argb_to_colorref(color: u32) -> u32 {
     ((color & 0xFF) << 16) | (color & 0xFF00) | ((color >> 16) & 0xFF)
 }
 
+/// 图标墨迹相对字符格左上角的偏移与尺寸（设备像素）。
+///
+/// GDI 的 `TextOutW` 以字符格左上角为原点，而字形墨迹在格内并不居中
+/// （如上一首/下一首、暂停等），所以宽度要用 `GetGlyphOutlineW` 的真实黑框，
+/// 纵向位置用 `ascent - gmptGlyphOrigin.y` 还原（`gmptGlyphOrigin.y` 以基线为原点）。
+unsafe fn glyph_ink(hdc: HDC, font: usize, ch: u16) -> Option<(f32, f32, f32, f32)> {
+    let old = SelectObject(hdc, font as *mut c_void);
+    let mut tm: TEXTMETRICW = std::mem::zeroed();
+    let has_tm = GetTextMetricsW(hdc, &mut tm) != 0;
+    let mat = MAT2 {
+        eM11: FIXED { fract: 0, value: 1 },
+        eM12: FIXED { fract: 0, value: 0 },
+        eM21: FIXED { fract: 0, value: 0 },
+        eM22: FIXED { fract: 0, value: 1 },
+    };
+    let mut gm: GLYPHMETRICS = std::mem::zeroed();
+    let got = GetGlyphOutlineW(hdc, ch as u32, GGO_METRICS, &mut gm, 0, ptr::null_mut(), &mat);
+    SelectObject(hdc, old);
+    if !has_tm || got == GDI_ERROR || gm.gmBlackBoxX == 0 || gm.gmBlackBoxY == 0 {
+        return None;
+    }
+    let ink_x = gm.gmptGlyphOrigin.x as f32;
+    let ink_y = tm.tmAscent as f32 - gm.gmptGlyphOrigin.y as f32;
+    Some((ink_x, ink_y, gm.gmBlackBoxX as f32, gm.gmBlackBoxY as f32))
+}
+
+/// 图标墨迹目标占比：同一个 `size` 下所有字形的最长可见边都约为 `size` 的 75%。
+/// 这个比例接近设计稿 24×24 线性图标里图形占 16–18 格的观感。
+const ICON_INK_RATIO: f32 = 0.75;
+
+/// 反推字号的安全区间：防止异常墨迹框（如极小字形）算出 0 或离谱的大字号。
+const ICON_PX_MIN: i32 = 8;
+const ICON_PX_MAX: i32 = 256;
+
+/// 量墨迹用的参考字号：足够大，整数像素的量化误差可以忽略。
+const ICON_REF_PX: i32 = 64;
+
+/// 纯计算：在参考字号 `ref_px` 下量到墨迹最长边 `max_dim`，
+/// 要让它缩放到 `want_px * ICON_INK_RATIO`，应使用的字体像素。
+fn fit_font_px(want_px: i32, ref_px: i32, max_dim: f32) -> i32 {
+    let want_ink = want_px as f32 * ICON_INK_RATIO;
+    ((ref_px as f32 * want_ink / max_dim).round()).clamp(ICON_PX_MIN as f32, ICON_PX_MAX as f32) as i32
+}
+
+/// 量一次字形（并缓存）：返回真实字号与墨迹中心偏移。
+unsafe fn glyph_fit(hdc: HDC, ch: u16, want_px: i32) -> Option<GlyphFit> {
+    ICON_FIT.with(|cell| {
+        if let Some(v) = cell.borrow().get(&(ch, want_px)).copied() {
+            return v;
+        }
+        let fit = measure_glyph_fit(hdc, ch, want_px);
+        cell.borrow_mut().insert((ch, want_px), fit);
+        fit
+    })
+}
+
+unsafe fn measure_glyph_fit(hdc: HDC, ch: u16, want_px: i32) -> Option<GlyphFit> {
+    let reference = icon_font(ICON_REF_PX);
+    if reference == 0 || !glyph_available(hdc, reference, ch) {
+        return None;
+    }
+    let (_, _, w, h) = glyph_ink(hdc, reference, ch)?;
+    let px = fit_font_px(want_px, ICON_REF_PX, w.max(h));
+    let font = icon_font(px);
+    if font == 0 {
+        return None;
+    }
+    let (ink_x, ink_y, ink_w, ink_h) = glyph_ink(hdc, font, ch)?;
+    Some(GlyphFit { px, center_x: ink_x + ink_w * 0.5, center_y: ink_y + ink_h * 0.5 })
+}
+
 /// 用图标字体画一个码位。`color` 是 GDI+ ARGB，alpha 会被忽略。
+///
+/// 所有图标都按墨迹框归一到 `size * ICON_INK_RATIO` 并以墨迹中心对齐，
+/// 因此同一 `size` 下暂停、播放、上一首、最小化等字形的视觉大小一致。
 unsafe fn draw_icon_font(hdc: HDC, ch: u16, cx: f32, cy: f32, size: f32, color: u32) -> bool {
     if icon_face().is_none() { return false; }
     let sc = crate::platform::ui_scale();
     let (ox, oy) = offset();
-    let px = (size * sc).round().max(8.0) as i32;
-    let font = icon_font(px);
-    if font == 0 || !glyph_available(hdc, font, ch) { return false; }
+    let want_px = (size * sc).round().max(8.0) as i32;
+    let Some(fit) = glyph_fit(hdc, ch, want_px) else { return false; };
+    let font = icon_font(fit.px);
+    if font == 0 { return false; }
     flush_gp();
     let old = SelectObject(hdc, font as *mut c_void);
     SetTextColor(hdc, argb_to_colorref(color));
     SetBkMode(hdc, 1);
     let wide = [ch];
-    let mut sz: SIZE = std::mem::zeroed();
-    GetTextExtentPoint32W(hdc, wide.as_ptr(), 1, &mut sz);
-    TextOutW(hdc, ((cx + ox) * sc - sz.cx as f32 * 0.5).round() as i32,
-             ((cy + oy) * sc - sz.cy as f32 * 0.5).round() as i32, wide.as_ptr(), 1);
+    TextOutW(hdc,
+             ((cx + ox) * sc - fit.center_x).round() as i32,
+             ((cy + oy) * sc - fit.center_y).round() as i32,
+             wide.as_ptr(), 1);
     SelectObject(hdc, old);
     true
 }
@@ -987,5 +1052,23 @@ mod tests {
         assert_eq!(find_ascii_ci(hay, "HELLO", "稻香 ".len()), Some(0));
         assert_eq!(find_ascii_ci(hay, "x", 0), None);
         assert_ne!(fnv("a"), fnv("b"));
+    }
+
+    #[test]
+    fn icon_ink_fit_scales_every_glyph_to_the_same_visible_edge() {
+        // 同一 size 下，不论字形在参考字号里的墨迹多大（方、扁、细长），
+        // 缩放后的最大可见边都应落到 size * ICON_INK_RATIO 附近（误差来自字号取整）。
+        for size in [12, 14, 16, 17, 21, 28] {
+            let target = size as f32 * super::ICON_INK_RATIO;
+            for max_dim in [64.0f32, 56.0, 48.0, 40.0, 32.0, 24.0] {
+                let fit = super::fit_font_px(size, super::ICON_REF_PX, max_dim);
+                let visible = fit as f32 * max_dim / super::ICON_REF_PX as f32;
+                let tolerance = max_dim / super::ICON_REF_PX as f32 * 0.5 + 0.01;
+                assert!(
+                    (visible - target).abs() <= tolerance,
+                    "size={size} max_dim={max_dim} fit={fit} visible={visible} target={target}"
+                );
+            }
+        }
     }
 }

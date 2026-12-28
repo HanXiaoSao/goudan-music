@@ -1,19 +1,16 @@
 //! 搜索结果页：分组展示匹配到的歌手卡片、专辑卡片与歌曲表。
-//! 歌手 / 专辑卡片可点击进入对应详情页；歌曲行命中关键词高亮显示。
+//! 原型 v2：页头标题 + 汇总引导语 + 右上「播放全部」；紧凑卡片 42px 头像/封面。
 use winapi::ctypes::c_void;
 use winapi::shared::windef::HDC;
 
 use crate::layout::{list_row_h, Layout};
-use crate::render::elevate::{elevate, Level};
 use crate::render::gfx::{
-    clip_end, draw_icon, fill_round, label, label_mark, label_right,
-    text_center_y, text_w,
+    clip_end, fill_round, label, label_mark, text_center_y, text_w,
 };
 use crate::state::State;
 use crate::theme::scale::*;
-use crate::theme::{c_accent_text, c_mute, c_text, c_text2, g_accent_text, g_card_mid, g_mute, g_text};
+use crate::theme::{c_accent_text, c_mute, c_text, c_text2};
 use crate::ui::content::{draw_header_controls, draw_table_header_g};
-use crate::ui::icons::Icon;
 use crate::ui::list::{track_row, RowIcon, TrackRow};
 use crate::ui::scroll;
 use crate::ui::widgets;
@@ -30,25 +27,21 @@ pub(crate) unsafe fn draw_search(g: *mut c_void, hdc: HDC, s: &State, l: &Layout
     let ns = s.search_results().len();
     let title = format!("“{}” 的搜索结果", s.search_query);
     let sub = if na + nal + ns == 0 {
-        "没有匹配的内容  ·  换个关键词试试".to_string()
+        "没有匹配的内容 · 换个关键词试试".to_string()
     } else {
         let mut parts: Vec<String> = Vec::new();
         if na > 0 { parts.push(format!("{na} 位歌手")); }
         if nal > 0 { parts.push(format!("{nal} 张专辑")); }
         if ns > 0 { parts.push(format!("{ns} 首歌曲")); }
-        format!("{}  ·  跨全部文件夹", parts.join(" · "))
+        format!("{} · 跨全部文件夹", parts.join(" · "))
     };
     let x = l.content_left();
-    let top = l.view_top();
-    label(hdc, &title, x, top + crate::layout::PAD_TOP + 17.0, l.content_w() - 140.0,
-          c_text(), F_4XL, W_BOLD);
-    label(hdc, &sub, x, top + crate::layout::PAD_TOP + 47.0, 520.0, c_mute(), F_SM, W_REG);
-    if ns > 0 {
-        draw_header_controls(g, hdc, s, l);
-    }
+    let w = l.content_w();
+    label(hdc, &title, x, l.view_title_y(), w - 180.0, c_text(), F_4XL, W_BOLD);
+    label(hdc, &sub, x, l.view_lead_y(), w - 180.0, c_mute(), F_SM, W_REG);
+    draw_header_controls(g, hdc, s, l);
 
     if na + nal + ns == 0 {
-        draw_empty_search(g, hdc, s, l);
         return;
     }
 
@@ -64,11 +57,7 @@ pub(crate) unsafe fn draw_search(g: *mut c_void, hdc: HDC, s: &State, l: &Layout
     // ---- 歌手分组 -----------------------------------------------------------
     if na > 0 {
         let sec_y = sl.artists_title_y - scroll;
-        widgets::subhead(g, hdc, x, sec_y, "歌手", l.content_w());
-        let meta = if na > sl.artist_cols { format!("显示前 {} / 共 {na} 位", sl.artist_cols) }
-                   else { format!("{na} 位") };
-        label_right(hdc, &meta, l.content_right(), sec_y, 160.0,
-                    c_text2(), F_XS, W_MED);
+        widgets::subhead(g, hdc, x, sec_y, "歌手", w);
         for (i, &ai) in s.search_artists().iter().take(sl.artist_cols).enumerate() {
             let r = sl.artist_card(l, i);
             let y = r.top as f32 - scroll;
@@ -83,11 +72,7 @@ pub(crate) unsafe fn draw_search(g: *mut c_void, hdc: HDC, s: &State, l: &Layout
     // ---- 专辑分组 -----------------------------------------------------------
     if nal > 0 {
         let sec_y = sl.albums_title_y - scroll;
-        widgets::subhead(g, hdc, x, sec_y, "专辑", l.content_w());
-        let meta = if nal > sl.album_cols { format!("显示前 {} / 共 {nal} 张", sl.album_cols) }
-                   else { format!("{nal} 张") };
-        label_right(hdc, &meta, l.content_right(), sec_y, 160.0,
-                    c_text2(), F_XS, W_MED);
+        widgets::subhead(g, hdc, x, sec_y, "专辑", w);
         for (i, &ai) in s.search_albums().iter().take(sl.album_cols).enumerate() {
             let r = sl.album_card(l, i);
             let y = r.top as f32 - scroll;
@@ -102,9 +87,7 @@ pub(crate) unsafe fn draw_search(g: *mut c_void, hdc: HDC, s: &State, l: &Layout
     // ---- 歌曲分组 -----------------------------------------------------------
     if ns > 0 {
         let sec_y = sl.songs_title_y - scroll;
-        widgets::subhead(g, hdc, x, sec_y, "歌曲", l.content_w());
-        label_right(hdc, &format!("{ns} 首"), l.content_right(), sec_y, 120.0,
-                    c_text2(), F_XS, W_MED);
+        widgets::subhead(g, hdc, x, sec_y, "歌曲", w);
         let (tx, ax, alx, right) = l.cols();
         let table_top = sl.table_top - scroll;
         draw_table_header_g(g, hdc, table_top, tx, ax, alx, right);
@@ -142,19 +125,15 @@ pub(crate) unsafe fn draw_search(g: *mut c_void, hdc: HDC, s: &State, l: &Layout
                 s.scroll_fade, s.scroll_hover);
 }
 
-unsafe fn draw_empty_search(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
-    let cx = l.main_x + l.main_w * 0.5;
-    let cy = l.view_top() + (l.main_h * 0.42).max(120.0);
-    widgets::card(g, cx - 210.0, cy - 70.0, 420.0, 180.0, R_2XL);
-    fill_round(g, cx - 36.0, cy - 46.0, 72.0, 72.0, 36.0,
-               crate::theme::ga(crate::theme::th().chip_a, crate::theme::th().t1));
-    draw_icon(g, hdc, Icon::Search, cx, cy - 10.0, 28.0, crate::theme::g_text2());
-    let title = format!("没有找到“{}”", s.search_query);
-    let tw = text_w(hdc, &title, F_3XL, W_SEMI) as f32;
-    text_center_y(hdc, &title, cx - tw * 0.5, cy + 44.0, c_text(), F_3XL, W_SEMI);
-    let hint = "试试歌手、专辑、歌曲名，或拼音全拼 / 首字母";
-    let hw = text_w(hdc, hint, F_SM, W_REG) as f32;
-    text_center_y(hdc, hint, cx - hw * 0.5, cy + 72.0, c_mute(), F_SM, W_REG);
+/// 紧凑卡片底：`panel` 填充 + 1px `line` 描边；悬停叠 `bg-hover` 且描边 `line-2`。
+unsafe fn sg_card_bg(g: *mut c_void, x: f32, y: f32, w: f32, h: f32, hot: bool) {
+    fill_round(g, x, y, w, h, R_MENU, crate::theme::g_panel());
+    let fill = widgets::hover_fill(hot);
+    if fill != 0 {
+        fill_round(g, x, y, w, h, R_MENU, fill);
+    }
+    widgets::stroke_round(g, x, y, w, h, R_MENU,
+                          if hot { crate::theme::g_line2() } else { crate::theme::g_line() });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -162,34 +141,28 @@ unsafe fn draw_artist_card(
     g: *mut c_void, hdc: HDC, s: &State,
     x: f32, y: f32, w: f32, h: f32, ai: usize, hot: bool, terms: &[String],
 ) {
-    if hot {
-        elevate(g, x, y + 4.0, w, h, R_LG, Level::Card);
-    }
-    widgets::card(g, x, y, w, h, R_LG);
-    if hot {
-        widgets::stroke_round(g, x, y, w, h, R_LG, g_accent_text());
-    }
+    sg_card_bg(g, x, y, w, h, hot);
     let name = s.artist_groups.get(ai).map(|g| g.0.clone()).unwrap_or_default();
     let n = s.artist_groups.get(ai).map(|g| g.1.len()).unwrap_or(0);
-    // 圆形头像 36
-    let asz = 36.0;
+    // 42px 圆形头像（`.sg-card .av`）
+    let asz = 42.0;
     let ax = x + 12.0;
     let ay = y + (h - asz) * 0.5;
     if let Some(c) = s.artist_cover_key(ai).and_then(|k| s.cache.covers.get(&k)) {
-        c.paint_on(g, ax, ay, asz, asz * 0.5, g_card_mid());
+        let ring = crate::theme::g_panel_surface_mix(hot, false, false, widgets::hover_mix());
+        c.paint_on(g, ax, ay, asz, asz * 0.5, ring);
     } else {
         fill_round(g, ax, ay, asz, asz, asz * 0.5, crate::theme::g_cover_empty());
         let letter = name.chars().next().map(|c| c.to_string()).unwrap_or_default();
-        let lw = text_w(hdc, &letter, 15, W_BOLD) as f32;
+        let lw = text_w(hdc, &letter, F_AVATAR_LIST, W_BOLD) as f32;
         text_center_y(hdc, &letter, ax + (asz - lw) * 0.5, ay + asz * 0.5,
-                      crate::theme::c_text2(), 15, W_BOLD);
+                      c_text2(), F_AVATAR_LIST, W_BOLD);
     }
-    let tx = x + 58.0;
-    let tw = (w - 58.0 - 28.0).max(40.0);
-    label_mark(hdc, &name, tx, y + 21.0, tw, c_text(), c_accent_text(), F_MD, W_SEMI, terms);
-    label(hdc, &format!("{n} 首歌曲"), tx, y + 40.0, tw, c_mute(), F_XS, W_REG);
-    draw_icon(g, hdc, Icon::ChevronRight, x + w - 16.0, y + h * 0.5, 14.0,
-              if hot { g_text() } else { g_mute() });
+    let tx = x + 12.0 + asz + 12.0;
+    let tw = (w - 12.0 - asz - 12.0 - 12.0).max(40.0);
+    let cy = y + h * 0.5;
+    label_mark(hdc, &name, tx, cy - 8.5, tw, c_text(), c_accent_text(), F_SM, W_SEMI, terms);
+    label(hdc, &format!("{n} 首歌曲"), tx, cy + 9.0, tw, c_mute(), F_XS, W_REG);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -197,31 +170,25 @@ unsafe fn draw_album_card(
     g: *mut c_void, hdc: HDC, s: &State,
     x: f32, y: f32, w: f32, h: f32, ai: usize, hot: bool, terms: &[String],
 ) {
-    if hot {
-        elevate(g, x, y + 4.0, w, h, R_LG, Level::Card);
-    }
-    widgets::card(g, x, y, w, h, R_LG);
-    if hot {
-        widgets::stroke_round(g, x, y, w, h, R_LG, g_accent_text());
-    }
+    sg_card_bg(g, x, y, w, h, hot);
     let (name, artist, key) = s.albums.get(ai)
         .map(|a| (a.name.clone(), a.artist.clone(), Some(a.key)))
         .unwrap_or_else(|| (String::new(), String::new(), None));
-    let csz = 40.0;
+    let csz = 42.0;
     let cx = x + 12.0;
-    let cy = y + (h - csz) * 0.5;
+    let cy0 = y + (h - csz) * 0.5;
     if let Some(c) = key.and_then(|k| s.cache.covers.get(&k)) {
-        c.paint_on(g, cx, cy, csz, 8.0, g_card_mid());
+        let ring = crate::theme::g_panel_surface_mix(hot, false, false, widgets::hover_mix());
+        c.paint_on(g, cx, cy0, csz, R_SM, ring);
     } else {
-        fill_round(g, cx, cy, csz, csz, 8.0, crate::theme::g_cover_empty());
+        fill_round(g, cx, cy0, csz, csz, R_SM, crate::theme::g_cover_empty());
     }
-    let tx = x + 60.0;
-    let tw = (w - 60.0 - 28.0).max(40.0);
-    label_mark(hdc, &name, tx, y + 23.0, tw, c_text(), c_accent_text(), F_MD, W_SEMI, terms);
+    let tx = x + 12.0 + csz + 12.0;
+    let tw = (w - 12.0 - csz - 12.0 - 12.0).max(40.0);
+    let cy = y + h * 0.5;
+    label_mark(hdc, &name, tx, cy - 8.5, tw, c_text(), c_accent_text(), F_SM, W_SEMI, terms);
     label_mark(hdc, if artist.is_empty() { "未知歌手" } else { &artist },
-               tx, y + 41.0, tw, c_text2(), c_accent_text(), F_XS, W_REG, terms);
-    draw_icon(g, hdc, Icon::ChevronRight, x + w - 16.0, y + h * 0.5, 14.0,
-              if hot { g_text() } else { g_mute() });
+               tx, cy + 9.0, tw, c_text2(), c_accent_text(), F_XS, W_REG, terms);
 }
 
 pub(crate) fn hit_search(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -> bool {

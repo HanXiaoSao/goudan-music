@@ -1,4 +1,4 @@
-//! 歌单：总览页（网格风格列表）+ 详情页 + 添加歌曲页。
+//! 歌单：总览页（列表风格）+ 详情页 + 添加歌曲页。
 use winapi::ctypes::c_void;
 use winapi::shared::windef::{HDC, HWND};
 use winapi::um::winuser::GetFocus;
@@ -10,25 +10,38 @@ use crate::render::gfx::{
 use crate::state::{State, View};
 use crate::theme::scale::*;
 use crate::theme::{
-    c_mute, c_text, g_mute, g_panel, g_playlist_tone, g_text2,
-};use crate::ui::icons::Icon;
+    c_mute, c_text, g_mute, g_panel, g_playlist_tone,
+};
+use crate::ui::icons::Icon;
 use crate::ui::ids;
 use crate::ui::{scroll, widgets};
 
-/// 歌单总览页。
-pub(crate) unsafe fn draw_playlists(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
-    let x = l.content_left();
-    let n = s.cfg.playlists.len();
+/// 单个歌单的总时长（秒）：按保存的路径在存活曲目中匹配。
+fn playlist_secs(s: &State, pi: usize) -> u32 {
+    let Some(pl) = s.cfg.playlists.get(pi) else { return 0 };
+    pl.tracks.iter().map(|p| {
+        s.tracks.iter()
+            .find(|t| t.path.as_str() == p.as_str())
+            .map(|t| t.duration)
+            .unwrap_or(0)
+    }).sum()
+}
 
-    widgets::title_with_meta(hdc, x, l.grid_title_y(), "歌单", &format!("{} 个歌单", n), l.content_w());
+/// 歌单总览页（原型 v2：页头标题 + 右上「新建歌单」，行 = 36 色块 + 名称 + 「N 首 · 总时长」+ hover 删除）。
+pub(crate) unsafe fn draw_playlists(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
+    let n = s.cfg.playlists.len();
+    let x = l.content_left();
+
+    widgets::title_with_meta(hdc, x, l.grid_title_y(), "歌单",
+                             &format!("{} 个歌单", n), l.content_w() - 140.0);
 
     let nb = l.pl_new_btn();
     widgets::button(g, hdc, nb, widgets::ButtonKind::Primary, "新建歌单",
                     Some(Icon::Plus), s.hover_btn == ids::PL_NEW, s.pressed_btn == ids::PL_NEW);
 
     if n == 0 {
-        crate::ui::content::draw_empty_state(g, hdc, s, l, "还没有歌单",
-            "点右上角「新建歌单」，再把喜欢的歌加进来", false);
+        crate::ui::content::draw_empty_state(g, hdc, s, l, Icon::Playlist,
+            "还没有歌单，点右上角新建一个。", false);
         return;
     }
 
@@ -45,19 +58,22 @@ pub(crate) unsafe fn draw_playlists(g: *mut c_void, hdc: HDC, s: &State, l: &Lay
         if (r.top as f32) > rows_top + view_h { break; }
         if (r.bottom as f32) < rows_top { continue; }
         let hot = s.hover_pl == Some(i);
-        widgets::row_bg(g, r.left as f32, r.top as f32, (r.right - r.left) as f32,
-                        rh, hot, false, false);
-        let cy = (r.top + r.bottom) as f32 * 0.5;
-        let ix = r.left as f32 + 26.0;
-        // 歌单主题色封面块 + 图标
+        let (rx, ry) = (r.left as f32, r.top as f32);
+        let rw = (r.right - r.left) as f32;
+        widgets::row_bg(g, rx, ry, rw, rh, hot, false, false);
+        let cy = ry + rh * 0.5;
+        // 歌单主题色 36×36 圆角色块 + 图标（`.pl-tone`）
         let pl = &s.cfg.playlists[i];
-        fill_round(g, ix - 18.0, cy - 18.0, 36.0, 36.0, R_MD, g_playlist_tone(pl.tone));
-        draw_icon(g, hdc, Icon::Playlist, ix, cy, 18.0, crate::theme::g_playlist_ink());
-        label(hdc, &pl.name, r.left as f32 + 56.0, cy,
-              (r.right - r.left - 180) as f32, c_text(), F_MD, W_SEMI);
-        label(hdc, &format!("{} 首", pl.tracks.len()),
-              r.left as f32 + 56.0, cy + 18.0, 120.0, c_mute(), F_XS, W_REG);
-        // 行尾：悬停时用删除键替换箭头（同一位置），不再两个图标叠在一起
+        let tx = rx + 12.0;
+        fill_round(g, tx, cy - 18.0, 36.0, 36.0, R_MD, g_playlist_tone(pl.tone));
+        draw_icon(g, hdc, Icon::Playlist, tx + 18.0, cy, 18.0, crate::theme::g_playlist_ink());
+        let meta_x = tx + 36.0 + 14.0;
+        let meta_w = (rw - 12.0 - 36.0 - 14.0 - 12.0 - 26.0 - 12.0).max(80.0);
+        label(hdc, &pl.name, meta_x, cy - 9.0, meta_w, c_text(), F_MD, W_SEMI);
+        let sub = format!("{} 首 · 总时长 {}", pl.tracks.len(),
+                          widgets::fmt_span(playlist_secs(s, i), widgets::SpanStyle::Home));
+        label(hdc, &sub, meta_x, cy + 9.5, meta_w, c_mute(), F_XS, W_REG);
+        // 行尾：仅悬停时显示删除键（原型 `.del{opacity:0}` → hover 1）
         if hot {
             let mut d = l.pl_delete_btn(i);
             d.top -= sc as i32;
@@ -74,8 +90,6 @@ pub(crate) unsafe fn draw_playlists(g: *mut c_void, hdc: HDC, s: &State, l: &Lay
             };
             draw_icon(g, hdc, Icon::Trash, (d.left + d.right) as f32 * 0.5,
                       (d.top + d.bottom) as f32 * 0.5, 15.0, col);
-        } else {
-            draw_icon(g, hdc, Icon::ChevronRight, r.right as f32 - 18.0, cy, 14.0, g_mute());
         }
     }
     clip_end(g, hdc, clip);
@@ -83,7 +97,7 @@ pub(crate) unsafe fn draw_playlists(g: *mut c_void, hdc: HDC, s: &State, l: &Lay
                 s.scroll_fade, s.scroll_hover);
 }
 
-/// 歌单详情 / 添加页。
+/// 歌单详情 / 添加页（原型 v2 `.pl-detail-top`：色条 + 标题 + 副信息 + 筛选框；右侧四键）。
 pub(crate) unsafe fn draw_playlist_detail(g: *mut c_void, hdc: HDC, s: &State, l: &Layout) {
     let (pi, adding) = match s.view {
         View::Playlist(pi) => (pi, false),
@@ -95,15 +109,17 @@ pub(crate) unsafe fn draw_playlist_detail(g: *mut c_void, hdc: HDC, s: &State, l
     let tone = s.cfg.playlists.get(pi).map(|p| p.tone).unwrap_or(0);
     let total = s.cfg.playlists.get(pi).map(|p| p.tracks.len()).unwrap_or(0);
 
-    // 标题左侧主题色竖条
+    // 标题行：4×24 主题色条（r2）+ 23/700 标题（标题文字 x = 内容左缘 + 16）
     let title_cy = l.grid_title_y();
-    let text_w_max = (l.pl_head_text_right() - x).max(120.0);
-    fill_round(g, x - 12.0, title_cy - 12.0, 4.0, 24.0, 2.0, g_playlist_tone(tone));
-    label(hdc, if adding { "添加歌曲" } else { &name }, x, title_cy, text_w_max,
+    let title_x = l.pl_title_x();
+    let text_w_max = (l.pl_head_text_right() - title_x).max(80.0);
+    fill_round(g, x, title_cy - 12.0, 4.0, 24.0, 2.0, g_playlist_tone(tone));
+    label(hdc, if adding { "添加歌曲" } else { &name }, title_x, title_cy, text_w_max,
           c_text(), F_4XL, W_BOLD);
+    let lead_cy = l.grid_lead_y();
     if adding {
         label(hdc, &format!("{} 首 · 点击整行加入 / 移出", s.order.len()),
-              x, title_cy + 30.0, text_w_max, c_mute(), F_SM, W_REG);
+              x, lead_cy, l.content_w(), c_mute(), F_SM, W_REG);
     } else {
         let filtering = !s.pl_filter.trim().is_empty();
         let stat = if filtering {
@@ -113,7 +129,7 @@ pub(crate) unsafe fn draw_playlist_detail(g: *mut c_void, hdc: HDC, s: &State, l
             format!("{} 首 · 总时长 {}", s.order.len(),
                     widgets::fmt_span(s.playlist_visible_secs(), widgets::SpanStyle::Detailed))
         };
-        label(hdc, &stat, x, title_cy + 30.0, text_w_max, c_mute(), F_SM, W_REG);
+        label(hdc, &stat, x, lead_cy, l.content_w(), c_mute(), F_SM, W_REG);
     }
 
     if adding {
@@ -138,7 +154,7 @@ pub(crate) unsafe fn draw_playlist_detail(g: *mut c_void, hdc: HDC, s: &State, l
         widgets::button(g, hdc, r, widgets::ButtonKind::Secondary, "重命名", None,
                         s.hover_btn == ids::PL_RENAME, s.pressed_btn == ids::PL_RENAME);
 
-        // 页内筛选输入框底：原生 EDIT 画上面，这里画胶囊与聚焦描边
+        // 筛选输入框底：原生 EDIT 画上面，这里画圆角框与聚焦描边（边框 accent + 3px 柔光）
         let fb = l.pl_filter_box();
         let (fx, fy) = (fb.left as f32, fb.top as f32);
         let (fw, fh) = ((fb.right - fb.left) as f32, (fb.bottom - fb.top) as f32);
@@ -146,24 +162,22 @@ pub(crate) unsafe fn draw_playlist_detail(g: *mut c_void, hdc: HDC, s: &State, l
             && GetFocus() == crate::search_edit::PL_EDIT_HWND as HWND;
         fill_round(g, fx, fy, fw, fh, R_MD, g_panel());
         if editing {
-            // 与顶栏搜索框一致的 3px 强调色柔光外环
             widgets::stroke_round_w(g, fx - 3.0, fy - 3.0, fw + 6.0, fh + 6.0,
                                     R_MD + 3.0, crate::theme::th().accent_soft, 3.0);
         }
         widgets::stroke_round(g, fx, fy, fw, fh, R_MD,
-                              if editing { crate::theme::g_accent_text() } else { crate::theme::g_ctrl_line() });
+                              if editing { crate::theme::g_accent() } else { crate::theme::g_line2() });
     }
 
     let table_top = l.table_top(s.view);
     let view_h = l.list_view_h(s.view);
     let filtering = !adding && !s.pl_filter.trim().is_empty();
-    let empty = if adding { "曲库是空的" }
-                else if filtering { "没有匹配的歌曲" }
-                else { "歌单还是空的" };
+    let (empty_icon, empty) = if adding { (Icon::Music, "曲库是空的") }
+                else if filtering { (Icon::Search, "没有匹配的歌曲，换个关键词试试。") }
+                else { (Icon::Music, "这个歌单还没有歌曲。") };
     let add_pl = if adding {
         match s.view { View::PlaylistAdd(pi) => Some(pi), _ => None }
     } else { None };
     crate::ui::library::draw_song_table(g, hdc, s, l, table_top, view_h, list_row_h(),
-        &s.order, !adding, add_pl, empty);
-    let _ = g_text2;
+        &s.order, !adding, add_pl, empty_icon, empty);
 }

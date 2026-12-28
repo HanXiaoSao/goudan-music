@@ -48,6 +48,8 @@ pub(crate) const ALBUM_PLAY_ALL: u8 = 4;
 /// 顶栏返回 / 前进
 pub(crate) const NAV_BACK: u8 = 78;
 pub(crate) const NAV_FORWARD: u8 = 79;
+/// 首页页头「歌手」次按钮：进入歌手页
+pub(crate) const HOME_ARTISTS: u8 = 150;
 /// 网格 / 列表切换
 pub(crate) const ARTIST_GRID: u8 = 80;
 pub(crate) const ARTIST_LIST: u8 = 81;
@@ -111,9 +113,6 @@ pub(crate) const SET_BUFFER_BASE: u8 = 139;
 /// 歌单删除确认框按钮（复用 confirm 卡片）
 pub(crate) const CONFIRM_PL_DELETE: u8 = 144;
 pub(crate) const CONFIRM_PL_CANCEL: u8 = 145;
-/// 歌手 / 专辑网格页筛选
-pub(crate) const GRID_FILTER_BASE: u8 = 150;
-
 // ---- 沉浸页 -------------------------------------------------------------
 pub(crate) const IMM_BACK: u8 = 47;
 /// 播放栏右下角放大键：进入沉浸页
@@ -139,6 +138,14 @@ pub(crate) const QUEUE_CLEAR_PAGE: u8 = 65;
 pub(crate) const CTX_PLAY: u8 = 50;
 pub(crate) const CTX_NEXT: u8 = 51;
 pub(crate) const CTX_COPY: u8 = 52;
+/// 歌曲右键「加入歌单」（切到歌单选择菜单）
+pub(crate) const CTX_ADD_PL: u8 = 53;
+/// 歌曲右键「在曲库中显示」
+pub(crate) const CTX_LOCATE: u8 = 59;
+/// 歌单选择菜单：「新建歌单」
+pub(crate) const CTX_NEW_PL: u8 = 63;
+/// 歌单选择菜单：点中某个歌单（下标在 `Hit::ctx_pl`）
+pub(crate) const CTX_PICK_PL: u8 = 67;
 /// 菜单内部空白：吞掉这一击
 pub(crate) const CTX_INSIDE: u8 = 54;
 /// 菜单外部：收起

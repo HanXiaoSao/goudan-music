@@ -99,7 +99,8 @@ let overlay_bounds: Option<RECT> = if overlay {
     if s.queue_open {
         Some(l.queue_rect())
     } else if let Some((_, cx, cy)) = s.ctx {
-        Some(l.ctx_rect(cx, cy, crate::ui::ctx::items(&s).len()))
+        Some(l.ctx_rect(cx, cy, crate::ui::ctx::items(&s).len(),
+                        if crate::ui::ctx::sep_after(&s).is_some() { 1 } else { 0 }))
     } else { None }
 } else { None };
 let btn_changed = s.hover_btn != h.btn;

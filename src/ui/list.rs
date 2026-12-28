@@ -52,7 +52,7 @@ pub(crate) unsafe fn track_row(g: *mut c_void, hdc: HDC, r: &TrackRow) {
     // 曾经让出右侧 20px，结果是时长列被切在行底之外，播放中的行看着像断了。
     // 滚动条与 A-Z 栏直接叠在行底上，不需要为它们缩宽度。
     if r.hover || r.picked || r.held || r.cur {
-        widgets::row_bg(g, r.x0, r.y, r.w, r.h, r.hover, r.picked || r.cur, r.held);
+        widgets::row_bg_state(g, r.x0, r.y, r.w, r.h, r.hover, r.cur, r.picked, r.held);
     }
     let cy = r.y + r.h * 0.5;
 
@@ -79,15 +79,15 @@ pub(crate) unsafe fn track_row(g: *mut c_void, hdc: HDC, r: &TrackRow) {
     let cx0 = tx;
     let drew_cover = match r.cover {
         Some((img, px)) if !img.is_null() => {
-            let ring = crate::theme::g_row_surface_mix(
-                r.hover, r.picked || r.cur, r.held, widgets::hover_mix());
+            let ring = crate::theme::g_row_surface_state(
+                r.hover, r.cur, r.picked, r.held, widgets::hover_mix());
             crate::render::gfx::draw_cover_on(g, img, px, cx0, cy - cs * 0.5, cs, R_XS, ring);
             true
         }
         _ => false,
     };
     if !drew_cover {
-        fill_round(g, cx0, cy - cs * 0.5, cs, cs, R_XS, crate::theme::g_cover_empty());
+        widgets::cover_placeholder(g, cx0, cy - cs * 0.5, cs, R_XS);
     }
 
     let t = r.track;
@@ -119,7 +119,7 @@ pub(crate) unsafe fn track_row(g: *mut c_void, hdc: HDC, r: &TrackRow) {
     let has_icon = !matches!(r.icon, RowIcon::None);
     let dur_right = if has_icon { right - 24.0 } else { right };
     let dur = crate::ui::widgets::fmt_clock(t.duration as u64);
-    label_num_right(hdc, &dur, dur_right, cy, c_mute(), F_SM, W_REG);
+    label_num_right(hdc, &dur, dur_right, cy, c_mute(), F_XS, W_REG);
 
     // 行尾图标：贴内容右缘内 8px，与时长不重叠
     let hcx = right - 8.0;
@@ -127,6 +127,10 @@ pub(crate) unsafe fn track_row(g: *mut c_void, hdc: HDC, r: &TrackRow) {
         RowIcon::None => {}
         RowIcon::Remove => {
             if r.hover {
+                let hf = widgets::hover_fill(true);
+                if hf != 0 {
+                    fill_round(g, hcx - 12.0, cy - 12.0, 24.0, 24.0, R_SM, hf);
+                }
                 let k = widgets::hover_mix();
                 let col = crate::theme::blend(crate::theme::th().panel, crate::theme::th().t1, k);
                 draw_icon(g, hdc, Icon::Close, hcx, cy, 14.0, crate::theme::ga(255, col));

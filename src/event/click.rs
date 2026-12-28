@@ -98,23 +98,36 @@ let mut toggle_now = false;
 // 右键菜单：命中在 hit_test 最前面，所以这里必须先于所有控件判断
 if s.ctx.is_some() {
     let ti = s.ctx.map(|c| c.0);
-    // 「加入歌单」菜单：点中哪个歌单就把这批曲目整体加进去
+    // 「加入歌单」菜单：新建歌单 / 点中某个歌单
     if s.ctx_kind == crate::state::CtxKind::AddToPlaylist {
-        if let ids::CTX_PLAY..=ids::CTX_COPY = h.btn {
-            let pi = (h.btn - ids::CTX_PLAY) as usize;
-            let n = s.cfg.playlists.len();
-            if pi < n && !s.order.is_empty() {
-                let name = s.playlist_name(pi).to_string();
-                let order = s.order.clone();
-                let added = s.add_tracks_to_playlist(pi, &order);
-                if added > 0 {
-                    s.notify(format!("已加入《{name}》（{added} 首）"));
-                } else {
-                    s.notify(format!("这些歌曲都已在《{name}》中"));
+        let tracks: Vec<usize> = match s.ctx_target {
+            Some(t) => vec![t],
+            None => s.order.clone(),
+        };
+        if h.btn == ids::CTX_NEW_PL {
+            if tracks.is_empty() {
+                s.notify("当前没有可加入的歌曲");
+            } else {
+                let (name, added) = s.new_playlist_with_tracks(&tracks);
+                s.notify(format!("已新建《{name}》并加入 {added} 首"));
+            }
+        } else if h.btn == ids::CTX_PICK_PL {
+            if let Some(pi) = h.ctx_pl {
+                let n = s.cfg.playlists.len();
+                if pi < n && !tracks.is_empty() {
+                    let name = s.playlist_name(pi).to_string();
+                    let added = s.add_tracks_to_playlist(pi, &tracks);
+                    if added > 0 {
+                        s.notify(format!("已加入《{name}》（{added} 首）"));
+                    } else {
+                        s.notify(format!("这些歌曲都已在《{name}》中"));
+                    }
                 }
             }
         }
         s.ctx = None;
+        s.ctx_kind = Default::default();
+        s.ctx_target = None;
         s.hover_ctx = None;
         drop(s);
         unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
@@ -123,6 +136,8 @@ if s.ctx.is_some() {
     match h.btn {
         ids::CTX_PLAY => {
             s.ctx = None;
+            s.ctx_kind = Default::default();
+            s.ctx_target = None;
             s.hover_ctx = None;
             drop(s);
             if let Some(ti) = ti {
@@ -132,18 +147,51 @@ if s.ctx.is_some() {
             return;
         }
         ids::CTX_NEXT => {
-            if let Some(ti) = ti { s.insert_next(ti); }
+            if let Some(ti) = ti {
+                s.insert_next(ti);
+                s.notify("已加入下一首播放");
+            }
+        }
+        ids::CTX_ADD_PL => {
+            // 切到歌单选择弹层，目标为当前曲目（位置不变）
+            s.ctx_kind = crate::state::CtxKind::AddToPlaylist;
+            s.ctx_target = ti;
+            s.hover_ctx = None;
+            s.anim_pop_at = now_ms();
+            drop(s);
+            unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
+            return;
         }
         ids::CTX_COPY => {
             if let Some(ti) = ti {
-                let t = s.tracks.get(ti).map(|t| t.title.clone()).unwrap_or_default();
-                unsafe { crate::ui::ctx::copy_text(&t); }
+                let info = s.tracks.get(ti).map(|t| {
+                    format!("{} - {}", t.title,
+                            if t.artist.is_empty() { "未知歌手" } else { t.artist.as_str() })
+                }).unwrap_or_default();
+                unsafe { crate::ui::ctx::copy_text(&info); }
+                s.notify("已复制歌曲信息");
+            }
+        }
+        ids::CTX_LOCATE => {
+            s.clear_search();
+            s.set_folder_filter(None);
+            s.set_view(View::Library);
+            if let Some(ti) = ti {
+                s.selected = Some(ti);
+                if let Some(row) = s.row_of_track(ti) {
+                    let view_h = l.home_list_h();
+                    let max = l.home_max_scroll(s.order.len());
+                    let target = s.row_top(row) - view_h * 0.5 + l.row_h * 0.5;
+                    s.jump_list(target, max);
+                }
+                s.notify("已在曲库中定位");
             }
         }
         _ => {}
     }
     s.ctx = None;
     s.ctx_kind = Default::default();
+    s.ctx_target = None;
     s.hover_ctx = None;
     drop(s);
     unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
@@ -367,6 +415,14 @@ if h.btn == ids::ALL_SONGS_BTN {
     unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
+if h.btn == ids::HOME_ARTISTS {
+    s.clear_search();
+    s.set_folder_filter(None);
+    s.set_view(View::Artists);
+    drop(s);
+    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
+    return;
+}
 // ---- 新界面交互：顶栏返回 / 前进 / 设置分页 / 网格切换 / 卡片 -----------------
 if h.btn == ids::NAV_BACK {
     s.nav_back();
@@ -387,14 +443,6 @@ if (ids::SET_PAGE_BASE..=ids::SET_PAGE_BASE + 4).contains(&h.btn) {
         // 设置分页切换：内容区上移 + 淡入过渡从此刻起算
         s.anim_page_at = crate::anim::now_ms();
     }
-    s.scroll_list = 0.0;
-    drop(s);
-    unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
-    return;
-}
-if (ids::GRID_FILTER_BASE..ids::GRID_FILTER_BASE + 3).contains(&h.btn) {
-    s.grid_filter = h.btn - ids::GRID_FILTER_BASE;
-    s.rebuild_grid_filter();
     s.scroll_list = 0.0;
     drop(s);
     unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
@@ -634,22 +682,14 @@ if h.btn == ids::SET_REPLAY {
     unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
-// 详情页「加入歌单」：在弹出的歌单选择菜单里点一个
+// 详情页「加入歌单」：打开歌单选择弹层（新建歌单 / 选择已有歌单，整组加入）
 if h.btn == ids::DETAIL_ADD_PL {
-    if s.cfg.playlists.is_empty() {
-        // 没有歌单就先建一个，再把当前详情页的曲目整体加进去——
-        // 比弹一个「还没有歌单」的死菜单有用
-        let order = s.order.clone();
-        let (name, added) = s.new_playlist_with_tracks(&order);
-        s.notify(format!("已新建《{name}》并加入 {added} 首"));
-    } else {
-        // 复用右键弹层：位置贴在按钮左下角，条目是歌单名
-        let r = l.detail_btn(2);
-        s.ctx = Some((0, r.left as f32, (r.bottom + 6) as f32));
-        s.ctx_kind = crate::state::CtxKind::AddToPlaylist;
-        s.hover_ctx = None;
-        s.anim_pop_at = crate::anim::now_ms();
-    }
+    let r = l.detail_btn(2);
+    s.ctx = Some((0, r.left as f32, (r.bottom + 6) as f32));
+    s.ctx_kind = crate::state::CtxKind::AddToPlaylist;
+    s.ctx_target = None;
+    s.hover_ctx = None;
+    s.anim_pop_at = crate::anim::now_ms();
     drop(s);
     unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
@@ -851,8 +891,8 @@ else if (ids::PL_NEW..=ids::PL_BACK).contains(&h.btn) {
                         // 借用真的 EDIT：输入法 / 选区 / 粘贴全都现成
                         let b = l.pl_title_box();
                         SendMessageW(e, WM_SETFONT, font_for(18, 700), 1);
-                        SetWindowPos(e, HWND_TOP, b.left + 14, b.top + 5,
-                                     (b.right - b.left) - 28, 26, SWP_NOACTIVATE);
+                        SetWindowPos(e, HWND_TOP, b.left, b.top + 4,
+                                     (b.right - b.left).max(80), 28, SWP_NOACTIVATE);
                         edit_set_text(&name);
                         edit_show(true);
                         SetFocus(e);
