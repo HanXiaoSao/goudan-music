@@ -116,7 +116,6 @@ pub(crate) enum View {
 
 #[derive(Default)]
 pub(crate) struct LibraryStats {
-    pub(crate) total_secs: u32,
     pub(crate) played: usize,
     pub(crate) total_plays: u32,
     /// (标题, 次数)，已按次数降序取前 5。
@@ -545,6 +544,8 @@ impl State {
         self.queue_open = false;
         self.lrc_y = -(self.lrc_idx.max(0) as f32) * crate::layout::LYR_SLOT;
         self.hover_btn = 0;
+        // 进入沉浸页走一次整窗淡入（原型 `.imm.show{animation:pageIn}`）
+        self.anim_page_at = crate::anim::now_ms();
     }
 
     pub(crate) fn sel_clear(&mut self) {

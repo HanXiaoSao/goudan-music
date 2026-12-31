@@ -13,9 +13,9 @@
 - **分辨率**：默认 1200×800；侧栏宽 `clamp(180, 20%, 244)`，1200 宽时为 240；Win11 系统圆角（可关）、Win10 系统直角；窗口保留 captioned thick frame 以启用 DWM 系统阴影（`WM_NCACTIVATE` / `WM_NCPAINT` 交回 `DefWindowProc`），客户区最外层再自绘 1px `line-2` 外框跟随系统圆角（不设 `DWMWA_BORDER_COLOR`）。
 - **DPI 缩放**：启动时 `platform::init_ui_scale()` 读取系统 DPI（`GetDpiForSystem` / `GetDeviceCaps` 回退；`RUSTPLAYER_UI_SCALE` 可覆盖，范围 1.0–3.0），绘制仍用逻辑像素：GDI+ 走 `GdipScaleWorldTransform`，GDI 文字/填充/裁剪在 `gfx.rs` 统一乘系数；事件坐标与失效矩形在 `render::{logical_size, logical_xy, invalidate_logical}` 换算；配置窗口盒按逻辑像素保存。
 - **窗口最小尺寸**：`WM_GETMINMAXINFO` 限制逻辑 960×640（按 UI_SCALE 换算），避免窄窗下底栏与详情页三按钮拥挤；配置恢复同样按此下限钳制。
-- **界面**：侧栏（发现 4 项 + 可折叠歌单 + 可折叠文件夹）、顶栏（左返回/前进、搜索框、右侧主题/设置/最小化/最大化/关闭）、首页（直接呈现全部歌曲列表，页头含「歌手」「播放全部」与引导语）、全部歌曲、歌手（网格/列表切换在页头右侧）、专辑（网格/列表切换在页头右侧）、歌手详情、专辑详情、播放队列整页 + 右下小窗、歌单总览/详情/添加页、搜索、设置 5 分页、沉浸页；另有 5 项行右键菜单与加入歌单弹层、多选条、关闭确认框、歌单删除确认框、悬浮提示、Toast / OSD。
+- **界面**：侧栏（发现 4 项 + 可折叠歌单 + 可折叠文件夹）、顶栏（左返回/前进、搜索框、右侧主题/设置/最小化/最大化/关闭）、首页（直接呈现全部歌曲列表，页头含「歌手」「播放全部」与引导语）、全部歌曲、歌手（网格/列表切换在页头右侧）、专辑（网格/列表切换在页头右侧）、歌手详情、专辑详情、播放队列整页 + 右下小窗、歌单总览/详情/添加页、搜索、设置 6 分页（媒体库 / 外观 / 播放 / 快捷键 / 音频 / 关于）、沉浸页；另有 5 项行右键菜单与加入歌单弹层、多选条、关闭确认框、歌单删除确认框、悬浮提示、Toast / OSD。
 - **播放**：FLAC / MP3 / M4A（AAC + ALAC）/ AAC / WAV / OGG Vorbis；按声卡自适应采样率与声道；SPSC 无锁环；播完自动续播；拖拽 seek；切歌淡入淡出；输出设备与缓冲切换；逐行 LRC + 内嵌歌词（原文 / 双语 / 翻译）；**仅在重新启动软件时恢复上次退出时的曲目与进度**（点歌 / 切歌一律从头播放，不做按曲目记忆续播）；全局快捷键。
-- **质量现状**：`cargo check` 0 error 0 warning、`cargo clippy --all-targets -- -D warnings` 0 warning、`cargo test` 92 项全绿。自动 UI 冒烟 `smoke.ps1` 已覆盖设置页滚动、沉浸页进入、截图哈希与内存/句柄检查（最近一次 release 冒烟 `mem_mb=14.77 gdi=58 user=25`）；完整人工验收仍按 §8 执行。`.github/workflows/ci.yml` 对 push / PR 执行 Clippy、测试与 release 构建。
+- **质量现状**：`cargo check` 0 error 0 warning、`cargo clippy --all-targets -- -D warnings` 0 warning、`cargo test` 92 项全绿。自动 UI 冒烟 `smoke.ps1` 已覆盖设置页滚动、沉浸页进入、截图哈希与内存/句柄检查（最近一次 release 冒烟 `mem_mb=14.48 gdi=58 user=23`）；完整人工验收仍按 §8 执行。`.github/workflows/ci.yml` 对 push / PR 执行 Clippy、测试与 release 构建。
 - **实测基线（1200×800，100% 缩放，封面 256px / 缓存上限 24）**：Private Bytes 启动约 14.2 MB、自动冒烟（设置页 + 沉浸页）约 14.7 MB；空闲/最小化 CPU 为 0，播放约单核 1%，快速悬停与连续滚轮停止后回到 0，GDI/USER 句柄无增长（硬指标常态与峰值均 < 20MB）。
 - **禁区**：不动 `.workbuddy/`、`target/`、`test_flac100/`；不改版本号；不新增依赖（除非维护者明确同意）。
 - **最高优先级操作纪律**：**禁止用 PowerShell 写入任何代码 / 文档 / 配置**（中文极易乱码）。所有文件改动只用 `apply_patch` / `edit` / `write`；PowerShell 仅用于 `cargo` 验证、统计行数、读环境变量。
@@ -148,7 +148,8 @@
 - 沉浸页右下歌词图标展开下拉菜单（原文 / 双语 / 翻译，6px 入位动效），点菜单外或 Esc 先收起；点击歌词跳句；音量轨附近滚轮 ±5% 并弹 OSD；Toast / OSD 滑入，到期前约 160ms 下滑淡出后由 `TOAST_TIMER` 清理。
 - 队列整页单击选中底用 `accent_soft`（`row_bg_state(hover, cur, selected, held)`，与当前曲 `active_a` 区分）、拖拽重排显示 2px accent 插入线且源行弱化；歌单添加页行尾常显 `＋`/`✓` 表示未加入/已加入；侧栏歌单行随 `View::Playlist(_) / PlaylistAdd(_)` 高亮，折叠头箭头收起/展开、文字区进歌单总览、右侧「＋」新建，超出容量显示「还有 N 个…」。
 - 右键歌曲行 5 项：播放 / 下一首播放 / 加入歌单 / 复制歌曲信息（`标题 - 歌手`）/ 在曲库中显示（回首页定位并选中）；「加入歌单」与详情页「加入歌单」按钮共用 `CtxKind::AddToPlaylist` 弹层：第 0 项「新建歌单」+ 分隔线 + 各歌单（含曲目数）；`ctx_target = Some(ti)` 只加该曲，`None` 加当前详情页整组。
-- 页面过渡：换视图、进出搜索态（仅空/非空切换触发一次）、设置分页切换均走内容区 10px 上滑 + 淡入（200ms）；新增弹层（右键菜单 / 加入歌单 / 两种确认框 / 队列小窗 / 歌词模式菜单）打开时走 6px 上移入位，确认框遮罩随进度淡入；Toast 进入 140ms 6px 上滑、到期前 160ms 淡出。
+- 页面过渡：换视图、进出搜索态（仅空/非空切换触发一次）、设置分页切换、进入沉浸页均走 200ms 淡入（`fade_overlay` 从满不透明降到 0）+ 普通页内容区 10px 上滑；设置页切分页只淡入右侧内容区，侧栏保持静止（不再整窗上滑导致抖动）。新增弹层（右键菜单 / 加入歌单 / 两种确认框 / 队列小窗 / 歌词模式菜单）打开时走 6px 上移 + 底色蒙版淡入，确认框遮罩随进度淡入；动画期间 ticker 强制整帧 `paint_all`（增量路径无位移/蒙版会跳帧），空闲仍 0 CPU；Toast 进入 140ms 6px 上滑、到期前 160ms 淡出。
+- 悬停淡入：所有可交互目标（行、卡片、按钮、侧栏、顶栏、底栏、右键菜单、队列小窗、设置控件）统一按 `hover_mix`（`D_TAP=140ms`）缩放 hover 叠层 alpha；离开目标时 `hover_at` 归零（不做无用淡出帧），扫描列表停手 ~9 帧后回到 0 帧。
 
 ### 2.5.1 图标来源与码位约定
 
@@ -321,7 +322,7 @@ powershell -ExecutionPolicy Bypass -File .\smoke.ps1  # 自动 UI 冒烟：设�
 ## 10. 验收清单（维护者实机）
 
 **视觉**
-1. 深/浅各看一次：侧栏、顶栏、首页全部歌曲列表、网格/列表、详情 Banner、队列整页/小窗、设置 5 页、沉浸页；跟随系统主题切换生效。
+1. 深/浅各看一次：侧栏、顶栏、首页全部歌曲列表、网格/列表、详情 Banner、队列整页/小窗、设置 6 页（快捷键独立分页）、沉浸页；跟随系统主题切换生效。
 2. 切换强调色 5 组，主按钮/选中态/进度/图表颜色跟随；深浅主题对比度可读。
 3. 列表滚到顶/底无越界；表头不被压；当前曲 3px 竖条 + 均衡器 + 强调色标题，多选行为 `accent_soft` 底；真实封面覆盖歌曲行/网格/列表/底栏/沉浸/队列/歌手，**边缘无锯齿毛边**，非方形封面不拉伸。
 4. 滚动条只在溢出时出现（8px 视觉 / 10px 热区）；网格/列表切换按钮状态正确；界面密度 3 档行高同步。
@@ -333,7 +334,7 @@ powershell -ExecutionPolicy Bypass -File .\smoke.ps1  # 自动 UI 冒烟：设�
 7. 歌手/专辑卡片点击进详情（卡片下标与真实歌手/专辑一致，不错位）；悬停高亮与播放角标正常，**点角标直接播放**；同一歌手的「英文别名 + 中文名」归为同一组；详情「播放全部」+「随机播放全部」+「加入歌单」（打开歌单选择弹层：新建歌单 / 已有歌单，含整组加入）；Esc/返回逐级退出。
 8. 侧栏折叠头箭头展开/收起、点「歌单」文字进总览、右侧「＋」新建；歌单点进详情、添加歌曲、重命名、删除（删除确认框：取消 / 危险红删除歌单）、随机播放、页内筛选。
 9. 队列弹窗/整页：播放、移除、清空、保存为歌单、拖拽重排；队列行高/命中一致；整页单击选中为 `accent_soft`。
-10. 设置：5 分页切换、滚动、所有开关与分段即时生效（自动扫描/递归/通知、显示封面、密度、圆角、主题跟随系统、恢复上次播放位置、自动下一首、记住模式/音量、淡入淡出、快捷键录制、输出设备与缓冲）。
+10. 设置：6 分页切换（媒体库 / 外观 / 播放 / 快捷键 / 音频 / 关于）、滚动、所有开关与分段即时生效（自动扫描/递归/通知、显示封面、密度、圆角、主题跟随系统、恢复上次播放位置、自动下一首、记住模式/音量、淡入淡出、快捷键录制、输出设备与缓冲）。
 11. 搜索：歌手 / 专辑紧凑卡片与歌曲分组展示（拼音/多词 AND），页头常显「播放全部」（无结果禁用）；点歌手或专辑卡片进对应详情、点 × / Esc 清空返回原视图；命中关键词高亮；点搜索框外失焦。
 12. 沉浸页：返回、上一首/播放/下一首、进度点击 seek、歌词点击跳句、右下歌词模式图标展开「原文/双语/翻译」、封面 / 进度 / 歌词排版符合原型 v2；覆盖全窗（无侧栏/顶栏/底栏）。
 13. 多选条、右键 5 项菜单（播放 / 下一首播放 / 加入歌单 / 复制歌曲信息 / 在曲库中显示）、关闭确认框（取消 / 最小化到托盘 / 退出 + 记住选择）、托盘与媒体键、全局快捷键（默认 `Ctrl+Alt+Space/Left/Right`）、Toast 与音量 OSD。
@@ -593,3 +594,25 @@ powershell -ExecutionPolicy Bypass -File .\smoke.ps1  # 自动 UI 冒烟：设�
 - [x] **右键菜单 / 加入歌单弹层**：`ctx.rs` 与 `layout::{ctx_rect, ctx_item, ctx_sep}` 支持动作项 + 分隔线；歌曲 5 项（播放 / 下一首播放 / 加入歌单 / ─ / 复制歌曲信息 / 在曲库中显示）与 `AddToPlaylist`（新建歌单 / ─ / 歌单 + 数量）；`Hit::ctx_pl` + `State::ctx_target` 区分单曲 / 整组加入；`ui/mod.rs` 映射 `CTX_PLAY/NEXT/ADD_PL/COPY/LOCATE/NEW_PL/PICK_PL`；`motion.rs` 菜单 bounds 计入分隔线。
 - [x] **测试与验证**：`cargo check` 0 error 0 warning；`cargo clippy --all-targets -- -D warnings` 0 warning；`cargo test` **92 项全绿**（复制到 `%TEMP%` 运行；沙箱内直接读 `target\` 时 scan/config 8 项仍受 ACL 限制，与上一轮相同）；`cargo build --release`（`CARGO_TARGET_DIR=%TEMP%\goudan-release-target`）通过；`smoke.ps1` 通过 `mem_mb=14.77 gdi=58 user=25`；实机截图检查了浅/深色首页、歌手/专辑网格、歌手/专辑详情、队列页、歌单总览/详情、右键 5 项菜单、空态与退出确认框（临时配置目录）。
 - [x] **测试阈值说明**：主题对比度矩阵按原型 v2 精确色值更新——深色 t3 在 panel2 4.41:1、浅色 t3 在 bg 4.38 / panel2 4.15:1、橙色/粉色 `accent_text` 在 accent_soft/panel2 4.48/4.44:1，属弱文字/柔和 chip 可接受下限，相应断言阈值放宽到 4.1–4.5。
+
+### 13.20 功能裁减与快捷键独立分页（2026-12）
+
+- [x] **设置页「曲库统计」删除**：`ui/settings.rs::draw_library` 移除统计 / 最常播放 / 最近播放卡片及 `lib_stats_y` 几何；`LibraryStats.total_secs`、`SpanStyle::Compact` 一并清理（`rebuild_library_stats` 不再累计总时长）；媒体库页仅保留文件夹、扫描与扫描选项。
+- [x] **设置页「快捷键」独立为侧栏分页**：`settings.rs` 分页增至 6 个（媒体库 / 外观 / 播放 / 快捷键 / 音频 / 关于，`PAGE_SHORTCUTS=3`），`draw_shortcuts` / `shortcuts_*` 几何与命中独立；播放页不再包含快捷键卡片；`SET_PAGE_BASE` 从 90 移到 170，避让 `SET_THEME_LIGHT=95` 撞号；新增 `Icon::Keyboard = E765`。
+- [x] **原型同步裁减**：`rustplayer-UI/modern-mainstream.html` 删除「播放统计」页与入口（`renderStats` / `STATS` / 统计 CSS / 规范章节）、删除设置页「曲库统计」面板与「外观 → 桌面歌词」分区及沉浸页桌面歌词按钮 / 浮窗 / 相关 JS 与规范；设置侧栏新增「快捷键」分页（`PAGE_HTML.shortcuts`），播放页移除快捷键卡片；规范验收清单同步为 6 分页。
+- [x] **验证**：`cargo check` 0 error 0 warning；`cargo clippy --all-targets -- -D warnings` 0 warning；`cargo test` 92 项全绿；`cargo build --release` 通过；`smoke.ps1` 通过 `mem_mb=14.67 gdi=58 user=23`；原型浏览器实测设置 6 分页 / 快捷键独立页 / 媒体库无统计 / 搜索空态，控制台无错误。
+
+### 13.19 动效淡入修复与设置分页抖动（2026-12）
+
+- [x] **现象**：原型 v2 的 pageIn / popIn 淡入几乎看不出，页面切换、队列弹窗、按钮/列表悬停都显得生硬；设置页每点一个分页整窗上下跳一下。
+- [x] **根因**：
+      - 页面切换动画只在 `paint_all` 里应用 10px 位移与 `fade_overlay`，而动画帧由 ticker 只失效 `main_panel` / `queue_rect`，OnPaint 进入增量 `paint_panels` 路径（无位移/蒙版），第一帧后动画丢失；队列弹窗弹入同因完全不生效。
+      - `gfx::fade_overlay` 峰值透明度仅 56/255（约 22%），即便路径正确也几乎不可见；右键菜单只位移未淡入。
+      - 设置页分页切换在 `paint_all` 对整窗 `draw_main` 做 10px 上移，连左侧导航一起上下移动。
+      - `motion.rs` 仅对标题/底栏/侧栏/网格卡片启动 `hover_at`，内容区按钮与列表行悬停即时跳变。
+- [x] **修法**：
+      - `main.rs` OnPaint 的 `full` 条件加入 `page_anim`（`D_PAGE` 未完成）与 `queue_pop`（队列小窗 `D_POP` 未完成），动画期间统一走 `paint_all`。
+      - `fade_overlay` 改为完整淡入（`alpha = (1-p)*255`，200ms ease_out）；`draw_ctx_pop` 增加菜单矩形淡入蒙版；`paint_all` 沉浸页分支按 `anim_page_at` 整窗淡入，`State::enter_immersive` 写入 `anim_page_at`。
+      - 设置页分支移除整窗上移：`draw_main` 静止绘制，仅右侧内容区（`settings_side_w..w`）做淡入；侧栏/关闭键不动。
+      - `motion.rs` 对所有悬停目标启动 `hover_mix` 140ms 淡入（覆盖列表行、卡片、内容区按钮、设置项等）；离开目标时 `hover_at=0` 不产生空转帧；右键菜单浮层用 `DIRTY_IMM`、队列小窗用 `DIRTY_QUEUE` 失效。
+- [x] **验证**：`cargo check` 0 error 0 warning；`cargo clippy --all-targets -- -D warnings` 0 warning；`cargo test` 92 项全绿；`cargo build --release` 通过；`smoke.ps1` 通过 `mem_mb=14.48 gdi=58 user=23`；临时配置目录实机截图确认页面切换中间帧整体淡入（116ms 时约半透明并下移 10px）、设置分页切换仅右侧内容区淡入且侧栏位置不动。

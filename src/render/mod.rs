@@ -115,24 +115,27 @@ impl BackBuffer {
 // Frame composition
 // ---------------------------------------------------------------------------
 /// 右键菜单 / 歌单选择弹层的进入动效：6px 位移同时作用于 GDI+ 世界变换与 GDI 文字偏移，
-/// 避免文字与底框错位。弹层打开时 ticker 以整窗重绘驱动这几帧。
+/// 避免文字与底框错位；同时按 pop 进度盖一层底色蒙版做 opacity 淡入。
 unsafe fn draw_ctx_pop(g: *mut c_void, hdc: HDC, s: &State, l: &Layout, now: u64) {
-    if s.ctx.is_none() {
-        return;
-    }
+    let Some((_, mx, my)) = s.ctx else { return };
     let p = crate::anim::progress(s.anim_pop_at, now, crate::anim::D_POP);
     let dy = (1.0 - p) * 6.0;
-    if dy <= 0.01 {
-        crate::ui::ctx::draw(g, hdc, s, l);
-        return;
-    }
+    let n = crate::ui::ctx::items(s).len();
+    let seps = if crate::ui::ctx::sep_after(s).is_some() { 1 } else { 0 };
+    let m = l.ctx_rect(mx, my, n, seps);
+    let (w, h) = ((m.right - m.left) as f32, (m.bottom - m.top) as f32);
     let mut st: u32 = 0;
-    let saved = GdipSaveGraphics(g, &mut st) == 0;
-    GdipTranslateWorldTransform(g, 0.0, dy, 0);
-    crate::render::gfx::set_offset(0.0, dy);
+    let saved = dy > 0.01 && GdipSaveGraphics(g, &mut st) == 0;
+    if dy > 0.01 {
+        GdipTranslateWorldTransform(g, 0.0, dy, 0);
+        crate::render::gfx::set_offset(0.0, dy);
+    }
     crate::ui::ctx::draw(g, hdc, s, l);
-    crate::render::gfx::set_offset(0.0, 0.0);
-    if saved { GdipRestoreGraphics(g, st); }
+    crate::render::gfx::fade_overlay(g, m.left as f32, m.top as f32, w, h, p);
+    if dy > 0.01 {
+        crate::render::gfx::set_offset(0.0, 0.0);
+        if saved { GdipRestoreGraphics(g, st); }
+    }
 }
 
 pub(crate) unsafe fn paint_all(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut State, a: &Audio,
@@ -149,6 +152,10 @@ pub(crate) unsafe fn paint_all(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut State,
     bg_fill(bb, 0, 0, l.w as i32, l.h as i32);
     if s.immersive {
         draw_immersive(g, hdc, bb, s, a, l, imm);
+        // 进入沉浸页：整窗 200ms 淡入（原型 `.imm.show{animation:pageIn}`）
+        let page_p = crate::anim::progress(s.anim_page_at, crate::anim::now_ms(),
+                                           crate::anim::D_PAGE);
+        crate::render::gfx::fade_overlay(g, 0.0, 0.0, l.w, l.h, page_p);
         crate::ui::confirm::draw(g, hdc, s, l);
         crate::ui::tip::draw_toast(g, hdc, s, l);
         draw_window_border(g, l);
@@ -158,19 +165,11 @@ pub(crate) unsafe fn paint_all(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut State,
     let page_p = crate::anim::progress(s.anim_page_at, now, crate::anim::D_PAGE);
     let is_settings = s.view == crate::state::View::Settings;
     if is_settings {
-        // 设置页是整窗覆盖：页面 200ms 上滑 10px + 整窗淡入（分页切换复用同一过渡）
-        let dy = (1.0 - page_p) * 10.0;
-        if dy > 0.01 {
-            let mut st: u32 = 0;
-            let saved = GdipSaveGraphics(g, &mut st) == 0;
-            GdipTranslateWorldTransform(g, 0.0, dy, 0);
-            crate::render::gfx::set_offset(0.0, dy);
-            draw_main(g, hdc, s, l);
-            crate::render::gfx::set_offset(0.0, 0.0);
-            if saved { GdipRestoreGraphics(g, st); }
-        } else {
-            draw_main(g, hdc, s, l);
-        }
+        // 设置页整窗覆盖：切分页只让右侧内容区淡入，侧栏导航保持静止——
+        // 以前整窗做 10px 上滑，侧栏跟着上下跳，每点一个分页都抖一下。
+        draw_main(g, hdc, s, l);
+        let side_w = l.settings_side_w();
+        crate::render::gfx::fade_overlay(g, side_w, 0.0, (l.w - side_w).max(0.0), l.h, page_p);
     } else {
         let page_dy = (1.0 - page_p) * 10.0;
         draw_titlebar(g, hdc, s, l);
@@ -188,11 +187,9 @@ pub(crate) unsafe fn paint_all(g: *mut c_void, hdc: HDC, bb: HDC, s: &mut State,
             draw_main(g, hdc, s, l);
         }
     }
-    // 页面过渡：新页面从底色里淡入（§2.3.3）。普通页只盖内容区，标题条与底栏不参与；
-    // 设置页是整窗覆盖，整窗淡入。进入搜索态 / 切换设置分页也复用这段过渡。
-    if is_settings {
-        crate::render::gfx::fade_overlay(g, 0.0, 0.0, l.w, l.h, page_p);
-    } else {
+    // 页面过渡：普通页只盖内容区，标题条与底栏不参与；设置页只盖右侧内容区
+    // （上面已画）。进入搜索态 / 切换设置分页也复用这段过渡。
+    if !is_settings {
         crate::render::gfx::fade_overlay(g, l.main_x, l.main_y, l.main_w, l.main_h, page_p);
     }
     // 底栏直接绘制：省下 ~0.7MB 的缓存位图。底栏本来就是低频重绘，

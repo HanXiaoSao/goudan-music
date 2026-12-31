@@ -64,8 +64,9 @@ pub(crate) const DETAIL_SHUFFLE: u8 = 164;
 
 // ---- 设置页 -------------------------------------------------------------
 pub(crate) const SET_CLOSE: u8 = 21;
-/// 设置分页切换基址：SET_PAGE_BASE + page（0..4）
-pub(crate) const SET_PAGE_BASE: u8 = 90;
+/// 设置分页切换基址：SET_PAGE_BASE + page（0..5）
+/// 注意：不能放在 90..95（95 已是 SET_THEME_LIGHT，新增第 6 页时会撞号）。
+pub(crate) const SET_PAGE_BASE: u8 = 170;
 /// 设置 - 外观：主题分段（浅色 / 深色）
 pub(crate) const SET_THEME_LIGHT: u8 = 95;
 pub(crate) const SET_THEME_DARK: u8 = 96;

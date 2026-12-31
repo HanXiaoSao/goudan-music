@@ -436,7 +436,7 @@ if h.btn == ids::NAV_FORWARD {
     unsafe { crate::render::invalidate_logical(ch, ptr::null(), 0); }
     return;
 }
-if (ids::SET_PAGE_BASE..=ids::SET_PAGE_BASE + 4).contains(&h.btn) {
+if (ids::SET_PAGE_BASE..=ids::SET_PAGE_BASE + 5).contains(&h.btn) {
     let page = h.btn - ids::SET_PAGE_BASE;
     if s.settings_page != page {
         s.settings_page = page;

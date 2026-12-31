@@ -774,9 +774,16 @@ fn main() {
                     let d = &ps.rcPaint;
                     // 队列弹窗跨底栏与内容区，增量分区重绘会留下残影，打开时走整帧。
                     // 关闭确认框同理：遮罩覆盖全窗，局部重绘会把它擦掉一半。
-                    // 弹层都会越过底栏/主区边界，打开时一律整帧重绘，否则局部路径会把它擦掉一半
+                    // 页面过渡与队列弹层进入动效必须每帧整帧走 paint_all，否则增量
+                    // 路径没有位移/淡入蒙版，动画第一帧后直接跳回终态（看起来生硬）。
+                    let anim_now = crate::anim::now_ms();
+                    let page_anim = crate::anim::raw_progress(
+                        s.anim_page_at, anim_now, crate::anim::D_PAGE) < 1.0;
+                    let queue_pop = s.queue_open && crate::anim::raw_progress(
+                        s.anim_pop_at, anim_now, crate::anim::D_POP) < 1.0;
                     let full = recreated || stale || s.close_ask
                         || s.pl_delete_ask.is_some()
+                        || page_anim || queue_pop
                         || (d.left <= 0 && d.top <= 0
                             && d.right >= cw as i32 && d.bottom >= chh as i32);
                     if full {

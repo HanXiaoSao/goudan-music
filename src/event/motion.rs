@@ -142,23 +142,29 @@ let hover_changed = btn_changed || s.hover_nav != h.nav
     || s.hover_nav_folder != h.nav_folder || s.hover_side_pl != h.pl_item
     || s.hover_pl != pl_hover || s.hover_folder != h.folder
     || s.hover_ctx != ctx_hover;
-// 行/卡片/内容按钮的悬停立即到位；只有标题条、侧栏和底栏这类小控件做淡入。
-// 大面板若每次换行都跑 140ms 的 60Hz 重绘，鼠标扫过列表就会持续吃满一个核。
-let animate_hover = btn_scope
-        & (crate::ticker::DIRTY_TITLE | crate::ticker::DIRTY_BAR | crate::ticker::DIRTY_SIDE) != 0
-    || s.hover_nav != h.nav || s.hover_nav_folder != h.nav_folder
-    || s.hover_side_pl != h.pl_item
-    // 网格卡片悬停：角标与卡片叠层按 hover_mix 淡入（行悬停仍然即时，避免扫列表掉帧）
-    || s.hover_card != card_hover;
-if hover_changed && animate_hover {
-    s.hover_at = crate::anim::now_ms();
-    s.hover_scope = if overlay {
-        crate::ticker::DIRTY_QUEUE
-    } else if s.immersive {
-        crate::ticker::DIRTY_IMM
+// 所有悬停都做 140ms 淡入（原型 v2 `.trow/.card/.btn` transition）：
+// `hover_mix` 只缩放当前 hover 目标的叠层 alpha，扫描列表时只有停手后约 9 帧
+// 补完淡入，空闲仍为 0 CPU；离开目标不再做无用动画（hover_at 归零、进度视为 1）。
+// 悬浮条目（右键菜单 / 队列小窗）由 overlay 分支单独处理，菜单用整窗 / 小窗失效。
+let hovering = h.btn != 0 || h.row.is_some() || h.card_idx.is_some()
+    || h.card_play.is_some() || h.pl_item.is_some() || h.nav != 0
+    || h.nav_folder.is_some() || h.folder.is_some()
+    || h.search_artist.is_some() || h.search_album.is_some()
+    || h.queue_row.is_some() || ctx_hover.is_some();
+if hover_changed {
+    if hovering {
+        s.hover_at = crate::anim::now_ms();
+        s.hover_scope = if overlay {
+            if s.ctx.is_some() { crate::ticker::DIRTY_IMM } else { crate::ticker::DIRTY_QUEUE }
+        } else if s.immersive {
+            crate::ticker::DIRTY_IMM
+        } else {
+            hover_scope
+        };
     } else {
-        hover_scope
-    };
+        s.hover_at = 0;
+        s.hover_scope = 0;
+    }
 }
 s.queue_hover = h.queue_row;
 s.hover_ctx = ctx_hover;

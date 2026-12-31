@@ -1,7 +1,7 @@
 //! 设置页：整窗覆盖（侧栏 5 页 + 内容区），按设计稿布局：
 //! 媒体库 / 外观 / 播放 / 音频 / 关于。
 //!
-//! 分页状态存在 `State::settings_page`（0..4），不新增 View 变体。
+//! 分页状态存在 `State::settings_page`（0..5），不新增 View 变体。
 //! 所有可交互控件的位置都由本文件的 `*_btn` / `*_rect` 辅助函数给出，
 //! 绘制与命中读同一份几何，页面滚动时一起平移。
 use winapi::ctypes::c_void;
@@ -27,16 +27,18 @@ use crate::ui::Hit;
 pub(crate) const PAGE_LIBRARY: u8 = 0;
 pub(crate) const PAGE_LOOK: u8 = 1;
 pub(crate) const PAGE_PLAYBACK: u8 = 2;
-pub(crate) const PAGE_AUDIO: u8 = 3;
-pub(crate) const PAGE_ABOUT: u8 = 4;
+pub(crate) const PAGE_SHORTCUTS: u8 = 3;
+pub(crate) const PAGE_AUDIO: u8 = 4;
+pub(crate) const PAGE_ABOUT: u8 = 5;
 
 const HEAD_H: f32 = 74.0;
 
-fn pages() -> [(u8, &'static str, Icon); 5] {
+fn pages() -> [(u8, &'static str, Icon); 6] {
     [
         (PAGE_LIBRARY, "媒体库", Icon::Folder),
         (PAGE_LOOK, "外观", Icon::Palette),
         (PAGE_PLAYBACK, "播放", Icon::Headphone),
+        (PAGE_SHORTCUTS, "快捷键", Icon::Keyboard),
         (PAGE_AUDIO, "音频", Icon::Volume),
         (PAGE_ABOUT, "关于", Icon::Info),
     ]
@@ -49,8 +51,7 @@ fn lib_folders_y(y0: f32) -> f32 { y0 + HEAD_H }
 fn lib_folders_h(n: usize) -> f32 { 50.0 + 54.0 * n as f32 + 14.0 }
 fn lib_scan_y(y0: f32, n: usize) -> f32 { lib_folders_y(y0) + lib_folders_h(n) + 18.0 }
 fn lib_opts_y(y0: f32, n: usize) -> f32 { lib_scan_y(y0, n) + 150.0 + 18.0 }
-fn lib_stats_y(y0: f32, n: usize) -> f32 { lib_opts_y(y0, n) + (20.0 + 56.0 * 3.0) + 18.0 }
-fn lib_bottom(y0: f32, n: usize) -> f32 { lib_stats_y(y0, n) + 260.0 }
+fn lib_bottom(y0: f32, n: usize) -> f32 { lib_opts_y(y0, n) + (20.0 + 56.0 * 3.0) }
 
 fn settings_add_folder_btn(l: &Layout, y0: f32) -> RECT {
     let x = l.settings_main_x();
@@ -124,9 +125,10 @@ fn play_behavior_h() -> f32 { 40.0 + 56.0 * PLAY_BEHAVIOR.len() as f32 + 16.0 }
 fn play_mode_y(y0: f32) -> f32 { y0 + HEAD_H + play_behavior_h() + 18.0 }
 fn play_fade_y(y0: f32) -> f32 { play_mode_y(y0) + 120.0 + 18.0 }
 fn play_close_y(y0: f32) -> f32 { play_fade_y(y0) + 120.0 + 18.0 }
-fn play_hotkeys_y(y0: f32) -> f32 { play_close_y(y0) + 120.0 + 18.0 }
-fn play_hotkeys_h() -> f32 { 44.0 + 38.0 * 7.0 + 8.0 + 30.0 + 16.0 }
-fn play_bottom(y0: f32) -> f32 { play_hotkeys_y(y0) + play_hotkeys_h() }
+fn play_bottom(y0: f32) -> f32 { play_close_y(y0) + 120.0 }
+fn shortcuts_y(y0: f32) -> f32 { y0 + HEAD_H }
+fn shortcuts_h() -> f32 { 44.0 + 38.0 * 7.0 + 8.0 + 30.0 + 16.0 }
+fn shortcuts_bottom(y0: f32) -> f32 { shortcuts_y(y0) + shortcuts_h() }
 fn settings_mode_btn(l: &Layout, y0: f32, i: usize) -> RECT {
     let x = l.settings_main_x();
     let w = l.settings_card_w();
@@ -154,12 +156,12 @@ fn play_switch_btn(l: &Layout, y0: f32, i: usize) -> RECT {
 fn hotkey_btn(l: &Layout, y0: f32, i: usize) -> RECT {
     let x = l.settings_main_x();
     let w = l.settings_card_w();
-    let ry = play_hotkeys_y(y0) + 44.0 + i as f32 * 38.0;
+    let ry = shortcuts_y(y0) + 44.0 + i as f32 * 38.0;
     rect(x + w - 22.0 - 156.0, ry + 6.0, 156.0, 26.0)
 }
 fn hotkey_clear_btn(l: &Layout, y0: f32) -> RECT {
     let x = l.settings_main_x();
-    let hy = play_hotkeys_y(y0);
+    let hy = shortcuts_y(y0);
     rect(x + 22.0, hy + 44.0 + 38.0 * 7.0 + 8.0, 92.0, 28.0)
 }
 /// 音频页的「音量归一化」开关
@@ -200,6 +202,7 @@ fn content_bottom(s: &State, l: &Layout) -> f32 {
         PAGE_LIBRARY => lib_bottom(y0, s.cfg.folders.len()),
         PAGE_LOOK => look_bottom(y0),
         PAGE_PLAYBACK => play_bottom(y0),
+        PAGE_SHORTCUTS => shortcuts_bottom(y0),
         PAGE_AUDIO => audio_bottom(y0),
         _ => about_bottom(y0),
     }
@@ -274,6 +277,7 @@ pub(crate) unsafe fn draw_settings(g: *mut c_void, hdc: HDC, s: &State, l: &Layo
         PAGE_LIBRARY => draw_library(g, hdc, s, x, top, l),
         PAGE_LOOK => draw_look(g, hdc, s, x, top, l),
         PAGE_PLAYBACK => draw_playback(g, hdc, s, x, top, l),
+        PAGE_SHORTCUTS => draw_shortcuts(g, hdc, s, x, top, l),
         PAGE_AUDIO => draw_audio(g, hdc, s, x, top, l),
         _ => draw_about(g, hdc, s, x, top, l),
     }
@@ -408,35 +412,6 @@ unsafe fn draw_library(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: &
         let sw = lib_opt_switch_btn(l, y, n, i);
         widgets::switch_ex(g, sw.left as f32, sw.top as f32, *on, hot, press);
     }
-
-    // 曲库统计 / 最近播放
-    let sty = lib_stats_y(y, n);
-    widgets::card(g, x, sty, w, 260.0, R_LG);
-    label(hdc, "曲库统计", x + 20.0, sty + 24.0, w - 40.0, c_text(), F_MD, W_SEMI);
-    let stats = &s.cache.stats;
-    let total_secs = stats.total_secs;
-    let played = stats.played;
-    let total_plays = stats.total_plays;
-    label(hdc, &format!("{} 首  ·  {} 张专辑  ·  {} 位歌手",
-          s.alive_count(), s.albums.len(), s.artist_groups.len()),
-          x + 20.0, sty + 48.0, w - 40.0, c_mute(), F_SM, W_REG);
-    label(hdc, &format!("总时长 {}  ·  播放过 {} 首  ·  累计 {} 次",
-          widgets::fmt_span(total_secs, widgets::SpanStyle::Compact), played, total_plays),
-          x + 20.0, sty + 68.0, w - 40.0, c_mute(), F_XS, W_REG);
-    label(hdc, "最常播放", x + 20.0, sty + 96.0, 120.0, c_text(), F_SM, W_SEMI);
-    for (i, (name, count)) in stats.top.iter().enumerate() {
-        label(hdc, &format!("{}. {}", i + 1, name), x + 20.0, sty + 118.0 + i as f32 * 22.0,
-              w - 120.0, c_text2(), F_XS, W_REG);
-        let cnt = format!("{} 次", count);
-        let cw = text_w(hdc, &cnt, F_10, W_REG) as f32;
-        text_center_y(hdc, &cnt, x + w - 22.0 - cw, sty + 118.0 + i as f32 * 22.0,
-                      c_mute(), F_10, W_REG);
-    }
-    label(hdc, "最近播放", x + w * 0.5 + 10.0, sty + 96.0, 120.0, c_text(), F_SM, W_SEMI);
-    for (i, name) in stats.recent.iter().enumerate() {
-        label(hdc, &format!("{}. {}", i + 1, name), x + w * 0.5 + 10.0,
-              sty + 118.0 + i as f32 * 22.0, w * 0.5 - 32.0, c_text2(), F_XS, W_REG);
-    }
 }
 
 /// 外观
@@ -561,10 +536,14 @@ unsafe fn draw_playback(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: 
     let close_rects: Vec<RECT> = (0..3).map(|i| settings_close_btn(l, y, i)).collect();
     let close_active = (s.cfg.close_action as usize).min(2);
     widgets::segmented_group(g, hdc, &close_rects, &close_names, close_active);
+}
 
-    // 全局快捷键
-    let hy = play_hotkeys_y(y);
-    widgets::card(g, x, hy, w, play_hotkeys_h(), R_LG);
+/// 快捷键（独立设置分页）
+unsafe fn draw_shortcuts(g: *mut c_void, hdc: HDC, s: &State, x: f32, y: f32, l: &Layout) {
+    let w = l.settings_card_w();
+    page_head(hdc, x, y, "快捷键", "全局快捷键可在任意窗口触发；点击右侧按键可重新录制，按 Esc 取消。", w);
+    let hy = shortcuts_y(y);
+    widgets::card(g, x, hy, w, shortcuts_h(), R_LG);
     label(hdc, "全局快捷键", x + 22.0, hy + 26.0, w - 44.0, c_text(), F_MD, W_SEMI);
     label(hdc, "点击右侧按键可重新录制；按 Esc 取消。", x + 22.0, hy + 44.0, w - 44.0,
           c_mute(), F_XS, W_REG);
@@ -819,21 +798,23 @@ pub(crate) fn hit_settings(s: &State, l: &Layout, x: f32, y: f32, h: &mut Hit) -
                 }
             }
             if !found {
-                if rect_hit(&hotkey_clear_btn(l, y0), x, y) {
-                    h.btn = ids::HOTKEY_CLEAR;
-                } else {
-                    for (i, item) in PLAY_BEHAVIOR.iter().enumerate() {
-                        let ry = y0 + HEAD_H + 40.0 + i as f32 * 56.0;
-                        if rect_hit(&form_row_rect(l, ry, 56.0), x, y) {
-                            h.btn = item.0;
-                            break;
-                        }
+                for (i, item) in PLAY_BEHAVIOR.iter().enumerate() {
+                    let ry = y0 + HEAD_H + 40.0 + i as f32 * 56.0;
+                    if rect_hit(&form_row_rect(l, ry, 56.0), x, y) {
+                        h.btn = item.0;
+                        break;
                     }
-                    for a in 0..crate::hotkeys::ACTION_COUNT {
-                        if rect_hit(&hotkey_btn(l, y0, a), x, y) {
-                            h.btn = ids::HOTKEY_BASE + a as u8;
-                            break;
-                        }
+                }
+            }
+        }
+        PAGE_SHORTCUTS => {
+            if rect_hit(&hotkey_clear_btn(l, y0), x, y) {
+                h.btn = ids::HOTKEY_CLEAR;
+            } else {
+                for a in 0..crate::hotkeys::ACTION_COUNT {
+                    if rect_hit(&hotkey_btn(l, y0, a), x, y) {
+                        h.btn = ids::HOTKEY_BASE + a as u8;
+                        break;
                     }
                 }
             }

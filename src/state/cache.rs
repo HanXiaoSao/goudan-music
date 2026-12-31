@@ -136,11 +136,9 @@ impl State {
     pub(crate) fn rebuild_library_stats(&mut self) {
         let mut titles: HashMap<&str, &str> = HashMap::new();
         let mut folder_bytes: HashMap<String, u64> = HashMap::new();
-        let mut total_secs = 0u32;
         for i in 0..self.tracks.len() {
             if !self.is_alive(i) { continue; }
             let t = &self.tracks[i];
-            total_secs = total_secs.saturating_add(t.duration);
             titles.insert(t.path.as_str(), t.title.as_str());
             if let Some(dir) = std::path::Path::new(&t.path).parent() {
                 *folder_bytes.entry(dir.to_string_lossy().to_string()).or_insert(0) += t.size;
@@ -176,7 +174,7 @@ impl State {
         let queue_rest_secs = self.queue.iter().skip(1)
             .filter_map(|&ti| self.tracks.get(ti)).map(|t| t.duration).sum();
         self.cache.stats = LibraryStats {
-            total_secs, played, total_plays, top, recent, folder_bytes,
+            played, total_plays, top, recent, folder_bytes,
             artist_secs, artist_covers, artist_has_cover, lossless, album_covers,
             queue_rest_secs,
         };

@@ -505,15 +505,13 @@ pub(crate) fn fmt_clock(secs: u64) -> ClockBuf {
     ClockBuf { buf, len }
 }
 
-/// 概览时长的三种展示口径，调用处只选语义，不各自决定补零与单位。
+/// 概览时长的两种展示口径，调用处只选语义，不各自决定补零与单位。
 #[derive(Clone, Copy)]
 pub(crate) enum SpanStyle {
     /// 首页：「58 分钟」「1 小时 07 分」
     Home,
     /// 歌单：含秒「1 小时 2 分 3 秒」
     Detailed,
-    /// 设置统计：分钟级「1 小时 2 分」
-    Compact,
 }
 
 pub(crate) fn fmt_span(secs: u32, style: SpanStyle) -> String {
@@ -524,13 +522,11 @@ pub(crate) fn fmt_span(secs: u32, style: SpanStyle) -> String {
         match style {
             SpanStyle::Home => format!("{h} 小时 {m:02} 分"),
             SpanStyle::Detailed => format!("{h} 小时 {m} 分 {s} 秒"),
-            SpanStyle::Compact => format!("{h} 小时 {m} 分"),
         }
     } else if m > 0 {
         match style {
             SpanStyle::Home => format!("{m} 分钟"),
             SpanStyle::Detailed => format!("{m} 分 {s} 秒"),
-            SpanStyle::Compact => format!("{m} 分"),
         }
     } else {
         format!("{s} 秒")
@@ -563,6 +559,5 @@ mod tests {
         assert_eq!(fmt_span(42, SpanStyle::Home), "42 秒");
         assert_eq!(fmt_span(3600 + 7 * 60, SpanStyle::Home), "1 小时 07 分");
         assert_eq!(fmt_span(3725, SpanStyle::Detailed), "1 小时 2 分 5 秒");
-        assert_eq!(fmt_span(3725, SpanStyle::Compact), "1 小时 2 分");
     }
 }

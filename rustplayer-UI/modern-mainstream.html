@@ -692,12 +692,6 @@ mark{color:var(--accent-text);background:transparent;font-weight:700}
 .progress-line .bar{flex:1;height:4px;border-radius:2px;background:var(--panel2);overflow:hidden}
 .progress-line .bar i{display:block;height:100%;width:38%;background:var(--accent);border-radius:2px}
 .progress-line .t{font-size:11px;color:var(--t3);font-family:var(--mono)}
-.stat-line{font-size:12px;color:var(--t2);line-height:1.9}
-.stat-line b{color:var(--t1);font-weight:600}
-.stat-cols{display:flex;gap:24px;margin-top:12px}
-.stat-cols > div{flex:1;min-width:0}
-.stat-cols h5{font-size:12px;font-weight:600;margin-bottom:4px}
-
 /* 设计规范面板 */
 .spec-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
 .spec-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-lg);padding:16px}
@@ -775,6 +769,157 @@ mark{color:var(--accent-text);background:transparent;font-weight:700}
 .tooltip.show{display:block}
 
 /* ============================================================================
+   v3 细化组件 / 状态 / 新页面（全部可用 GDI / GDI+ 实现）
+   ============================================================================ */
+
+/* 弹层顶部 1px 内高光：提升层级感，GDI+ 用 fill_round 顶部 1px 细线实现 */
+.modal-card,.ctx-menu,.qp-panel,.toast,.imm-menu{
+  box-shadow: inset 0 1px 0 var(--highlight), var(--shadow);
+}
+:root[data-theme="dark"]{--inset:#13161D; --danger:#E0483C; --danger-soft:rgba(224,72,60,.14); --highlight:rgba(255,255,255,.06);}
+:root[data-theme="light"]{--inset:#F7F8FB; --danger:#D43D32; --danger-soft:rgba(212,61,50,.10); --highlight:rgba(255,255,255,.9);}
+
+/* 键帽 / 标签 / 芯片 */
+.kbd{display:inline-flex;align-items:center;justify-content:center;height:18px;padding:0 5px;
+  border-radius:var(--r-xs);border:1px solid var(--line-2);background:var(--panel2);
+  font:500 10px/1 var(--mono);color:var(--t3);white-space:nowrap;flex:none}
+.chip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 9px;border-radius:99px;
+  background:var(--panel2);color:var(--t2);font-size:10px;font-weight:500;white-space:nowrap;flex:none}
+.chip.acc{background:var(--accent-soft);color:var(--accent-text)}
+.chip.line{background:transparent;border:1px solid var(--line-2);color:var(--t3)}
+.chip svg{width:11px;height:11px}
+.search .kbd{margin-left:auto}
+.search.has-value .kbd{display:none}
+
+/* 搜索无结果 / 通用空态扩展 */
+.empty .btn-row{display:flex;gap:8px;justify-content:center;margin-top:16px;flex-wrap:wrap}
+.empty.search-empty{padding:64px 0 40px}
+.empty.search-empty .box{width:56px;height:56px;border-radius:var(--r-xl);margin-bottom:14px}
+.empty.search-empty .box svg{width:24px;height:24px}
+.empty.search-empty b{display:block;font-size:15px;font-weight:600;color:var(--t1);margin-bottom:5px}
+.empty.search-empty span{display:block;font-size:12px;color:var(--t3);line-height:1.6}
+
+/* 歌曲表：悬停显示「更多」按钮替代时长；播放详情行尾移除键保持独立 */
+.trow .time{transition:opacity var(--dur-tap) linear}
+.trow:not(.remove):hover .time{opacity:0}
+.trow .more{position:absolute;right:10px;top:50%;transform:translateY(-50%);width:24px;height:24px;
+  border-radius:var(--r-sm);opacity:0;color:var(--t3);display:grid;place-items:center;
+  background:transparent;transition:opacity var(--dur-tap) linear,background var(--dur-tap) linear}
+.trow:hover .more{opacity:1}
+.trow .more:hover{background:var(--bg-hover);color:var(--t1)}
+.trow .more svg{width:15px;height:15px}
+
+/* 多选浮动条（对应实现 ui/selbar.rs） */
+.selbar{position:absolute;left:50%;bottom:calc(var(--bar-h) + 18px);transform:translateX(-50%);
+  display:none;align-items:center;gap:8px;padding:6px 7px 6px 14px;border-radius:99px;
+  background:var(--panel);border:1px solid var(--line-2);box-shadow:0 8px 24px rgba(0,0,0,.35);
+  z-index:24;white-space:nowrap}
+.selbar.show{display:flex;animation:popIn var(--dur-tap) var(--ease)}
+.selbar .cnt{font-size:12px;font-weight:600;color:var(--t1);margin-right:4px}
+.selbar button{height:30px;padding:0 12px;border-radius:99px;font-size:11px;font-weight:500;
+  color:var(--t2);border:1px solid transparent;background:var(--panel2);
+  display:inline-flex;align-items:center;gap:6px;transition:background var(--dur) var(--ease),color var(--dur) var(--ease)}
+.selbar button:hover{background:var(--bg-hover);color:var(--t1);border-color:var(--line-2)}
+.selbar button.ghost{background:transparent}
+.selbar button svg{width:13px;height:13px}
+
+/* 队列小窗头部操作 + 队列页封面 */
+.qp-actions{display:flex;align-items:center;gap:4px}
+.qp-head .x{width:26px;height:26px;border-radius:var(--r-md);color:var(--t3);display:grid;place-items:center;background:transparent}
+.qp-head .x:hover{background:var(--bg-hover);color:var(--t1)}
+.qp-head .x svg{width:14px;height:14px}
+
+/* 播放栏进度悬浮气泡（GDI+：圆角胶囊 + 等宽时间码） */
+.pg-line{position:relative}
+.pg-bubble{position:absolute;top:-27px;left:50%;transform:translateX(-50%);padding:3px 7px;border-radius:var(--r-sm);
+  background:var(--t1);color:var(--bg);font:500 10px/1.2 var(--mono);white-space:nowrap;
+  pointer-events:none;opacity:0;transition:opacity var(--dur-tap) linear;z-index:3}
+.pg-line:hover .pg-bubble,.pg-line.dragging .pg-bubble{opacity:1}
+
+/* 主题预览卡片（设置 → 外观） */
+.theme-cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.theme-card{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:var(--r-lg);
+  background:var(--panel2);border:1px solid transparent;text-align:left;cursor:pointer;
+  transition:background var(--dur) var(--ease),border-color var(--dur) var(--ease)}
+.theme-card:hover{background:var(--bg-hover);border-color:var(--line-2)}
+.theme-card.on{border-color:var(--accent);background:var(--accent-soft)}
+.theme-card b{font-size:12px;font-weight:600;color:var(--t1);display:block}
+.theme-card small{font-size:10px;color:var(--t3);display:block;margin-top:2px}
+.theme-card .tp{height:72px;border-radius:var(--r-md);border:1px solid var(--line-2);overflow:hidden;
+  display:grid;grid-template-columns:26% 1fr;position:relative;flex:none}
+.tp .tp-side{border-right:1px solid rgba(128,128,128,.18);display:flex;flex-direction:column;gap:4px;padding:7px 5px}
+.tp .tp-side i{display:block;height:4px;border-radius:2px;background:rgba(128,128,128,.32)}
+.tp .tp-side i.on{background:var(--accent);opacity:.9}
+.tp .tp-body{padding:8px 8px 0;display:flex;flex-direction:column;gap:5px}
+.tp .tp-body i{display:block;height:5px;border-radius:2px;background:rgba(128,128,128,.26)}
+.tp .tp-body i.h{height:8px;width:46%;background:rgba(128,128,128,.45)}
+.tp .tp-body i.c{width:34%;background:var(--accent);opacity:.85}
+.tp.light{background:#F2F4F8}
+.tp.light .tp-side{background:#fff}
+.tp.light .tp-body{background:#F2F4F8}
+.tp.dark{background:#0F1117}
+.tp.dark .tp-side{background:#12141B}
+.tp.dark .tp-body{background:#0F1117}
+.tp.system{background:linear-gradient(115deg,#F2F4F8 0 50%,#0F1117 50% 100%)}
+.tp.system .tp-side{background:linear-gradient(180deg,#fff 0 50%,#12141B 50% 100%)}
+.tp.system .tp-body{background:linear-gradient(180deg,#F2F4F8 0 50%,#0F1117 50% 100%)}
+
+/* 沉浸页：封面驱动动态背景（原型用径向渐变模拟；实现为 1/4 封面 box blur + 均值色调） */
+.imm-bg{background:
+  radial-gradient(88% 82% at 18% 22%, var(--imm-a,#6B4FA8) 0%, transparent 62%),
+  radial-gradient(80% 90% at 82% 74%, var(--imm-b,#2E6E7A) 0%, transparent 64%),
+  linear-gradient(145deg, var(--imm-c,#241C38), var(--imm-d,#14202C) 58%, #10131C)}
+:root[data-theme="light"] .imm-bg{background:
+  radial-gradient(88% 82% at 18% 22%, var(--imm-la,#BFB2E4) 0%, transparent 62%),
+  radial-gradient(80% 90% at 82% 74%, var(--imm-lb,#A8D8DA) 0%, transparent 64%),
+  linear-gradient(145deg, var(--imm-lc,#DCD7EC), var(--imm-ld,#CBDDE2) 58%, #ECEFF5)}
+.imm-meta{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:2px;flex-wrap:wrap}
+.imm-meta .chip{background:rgba(255,255,255,.10);color:rgba(255,255,255,.78);height:20px;padding:0 8px;font-size:10px}
+:root[data-theme="light"] .imm-meta .chip{background:rgba(20,22,32,.06);color:var(--t2)}
+.imm-l .art{box-shadow:0 30px 60px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.06)}
+:root[data-theme="light"] .imm-l .art{box-shadow:0 26px 50px rgba(30,34,50,.18), 0 0 0 1px rgba(20,22,32,.06)}
+.imm-ctrl .tp-imm{width:44px;height:44px;border-radius:50%;color:inherit;display:grid;place-items:center;transition:background var(--dur) var(--ease)}
+.imm-ctrl .tp-imm:hover{background:rgba(255,255,255,.12)}
+:root[data-theme="light"] .imm-ctrl .tp-imm:hover{background:rgba(20,22,32,.07)}
+
+/* 演示封面艺术（仅原型模拟真实内嵌封面；无封面仍回退灰色渐变） */
+.mini-cover,.bar-cover,.detail-cover,.imm-l .art,.album-card .art,.list-item .thumb,
+.queue-row .thumb,.qp-item .thumb,.sg-card .av,.artist-card .ava,.list-item .thumb{background-size:cover;background-position:center}
+.artist-card .ava.has-art,.list-item .thumb.has-art,.sg-card .av.has-art,.detail-cover.has-art{color:rgba(255,255,255,.9);text-shadow:0 2px 12px rgba(0,0,0,.3)}
+
+/* 设置：扫描进度 / 只读分段 / 规范文档 */
+.progress-line{display:flex;align-items:center;gap:10px;margin-top:12px}
+.progress-line .bar{flex:1;height:4px;border-radius:2px;background:var(--panel2);overflow:hidden}
+.progress-line .bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:2px;transition:width .12s linear}
+.progress-line .t{font:500 11px var(--mono);color:var(--t3);white-space:nowrap}
+.spec-toc{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 18px}
+.spec-toc a{height:28px;padding:0 11px;border-radius:99px;border:1px solid var(--line-2);
+  display:inline-flex;align-items:center;font-size:11px;color:var(--t2);text-decoration:none;background:transparent}
+.spec-toc a:hover{background:var(--bg-hover);color:var(--t1);border-color:var(--ctrl-line)}
+.spec-section{scroll-margin-top:16px}
+.spec-section .panel{margin-bottom:12px}
+.spec-h{font-size:13px;font-weight:600;color:var(--t1);margin:20px 0 8px;display:flex;align-items:center;gap:8px}
+.spec-h:first-child{margin-top:0}
+.spec-h span{font:500 10px var(--mono);color:var(--accent-text);background:var(--accent-soft);padding:2px 6px;border-radius:var(--r-xs)}
+.spec-note{font-size:11px;color:var(--t3);line-height:1.8;margin:8px 0 0}
+.spec-note code,.rule-list code,.kv dd code,.tbl code{font-family:var(--mono);font-size:10px;color:var(--accent-text)}
+.spec-tbl{width:100%;border-collapse:collapse;font-size:11px;line-height:1.65}
+.spec-tbl th{font-weight:600;color:var(--t2);text-align:left;padding:7px 8px;border-bottom:1px solid var(--line-2);white-space:nowrap}
+.spec-tbl td{padding:7px 8px;border-bottom:1px solid var(--line);color:var(--t2);vertical-align:top}
+.spec-tbl tr:last-child td{border-bottom:0}
+.spec-tbl td:first-child{color:var(--t1);font-weight:500;white-space:nowrap}
+.spec-chip-row{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 2px}
+.spec-check{font-size:11px;color:var(--t2);line-height:1.9;padding-left:18px;margin:0}
+.spec-check li::marker{content:"✓  ";color:var(--accent-text);font-weight:700}
+.state-demo{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}
+.state-demo .btn{cursor:default}
+.state-demo .btn.off{opacity:.4}
+.gdip-yes{color:var(--accent-text)}
+.gdip-no{color:var(--danger)}
+.two-col{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.icon-code{font:500 10px var(--mono);color:var(--accent-text)}
+
+/* ============================================================================
    响应式：最小窗口 960×640，布局只做收敛不做重排
    ============================================================================ */
 /* 最小窗口 960×640：只收敛间距，不隐藏侧栏、不重排 */
@@ -791,6 +936,7 @@ mark{color:var(--accent-text);background:transparent;font-weight:700}
   .imm-lyric{padding:96px 8% 72px}
   .set-main{padding:28px 22px 40px}
   .set-close{right:16px;top:16px}
+  .spec-tbl{display:block;overflow-x:auto}
 }
 </style>
 </head>
@@ -836,6 +982,7 @@ mark{color:var(--accent-text);background:transparent;font-weight:700}
       <label class="search" id="searchBox">
         <svg class="ic"><use href="#i-search"/></svg>
         <input id="searchInput" placeholder="搜索歌曲、歌手、专辑" autocomplete="off" spellcheck="false" />
+        <span class="kbd" title="按 Ctrl+F 聚焦搜索">Ctrl F</span>
         <button class="clear" id="searchClear" title="清空搜索"><svg class="ic"><use href="#i-close"/></svg></button>
       </label>
       <div class="top-right">
@@ -876,6 +1023,7 @@ mark{color:var(--accent-text);background:transparent;font-weight:700}
           <span class="t" id="timeCur">0:00</span>
           <div class="track" id="mainTrack"><div class="f" id="mainFill"></div><div class="k" id="mainKnob"></div></div>
           <span class="t r" id="timeDur">0:00</span>
+          <div class="pg-bubble" id="pgBubble">0:00</div>
         </div>
       </div>
       <div class="bar-right">
@@ -891,10 +1039,21 @@ mark{color:var(--accent-text);background:transparent;font-weight:700}
       <div class="qp-panel">
         <div class="qp-head">
           <div><b>播放队列</b><span class="sub" id="qpCount">0 首</span></div>
-          <button class="x" id="qpClose" title="关闭"><svg class="ic"><use href="#i-close"/></svg></button>
+          <div class="qp-actions">
+            <button class="x" id="qpClear" title="清空播放队列"><svg class="ic"><use href="#i-trash"/></svg></button>
+            <button class="x" id="qpClose" title="关闭"><svg class="ic"><use href="#i-close"/></svg></button>
+          </div>
         </div>
         <div class="qp-list" id="qpList"></div>
       </div>
+    </div>
+
+    <!-- 多选浮动条 -->
+    <div class="selbar" id="selbar">
+      <span class="cnt" id="selCount">已选 0 首</span>
+      <button data-sel="next"><svg class="ic"><use href="#i-next-in"/></svg>下一首播放</button>
+      <button data-sel="queue"><svg class="ic"><use href="#i-playlist"/></svg>加入队列</button>
+      <button class="ghost" data-sel="cancel">取消</button>
     </div>
 
     <!-- 右键菜单（曲目 / 歌单添加共用） -->
@@ -916,6 +1075,7 @@ mark{color:var(--accent-text);background:transparent;font-weight:700}
       <div class="art" id="immArt"></div>
       <h2 id="immTitle">—</h2>
       <p id="immSub">—</p>
+      <div class="imm-meta" id="immMeta"></div>
       <div class="imm-ctrl">
         <button id="immPrev" title="上一首"><svg class="ic fill"><use href="#i-prev"/></svg></button>
         <button class="big" id="immPlay" title="播放 / 暂停"><svg class="ic fill"><use href="#i-pause"/></svg></button>
@@ -938,6 +1098,7 @@ mark{color:var(--accent-text);background:transparent;font-weight:700}
       <button class="set-nav on" data-page="library"><svg class="ic"><use href="#i-folder"/></svg>媒体库</button>
       <button class="set-nav" data-page="look"><svg class="ic"><use href="#i-palette"/></svg>外观</button>
       <button class="set-nav" data-page="playback"><svg class="ic"><use href="#i-headphone"/></svg>播放</button>
+      <button class="set-nav" data-page="shortcuts"><svg class="ic"><use href="#i-keyboard"/></svg>快捷键</button>
       <button class="set-nav" data-page="audio"><svg class="ic"><use href="#i-volume"/></svg>音频</button>
       <button class="set-nav" data-page="about"><svg class="ic"><use href="#i-info"/></svg>关于</button>
     </aside>
@@ -963,9 +1124,9 @@ mark{color:var(--accent-text);background:transparent;font-weight:700}
 </div>
 
 <div class="devtools visible">
-  <span>设计原型</span>
+  <span>设计原型 v3</span>
   <button class="pill" id="openSpec">设计规范</button>
-  <span>· 页面切换、设置、沉浸页、右键菜单、队列、弹窗均可交互</span>
+  <span>· 页面切换、设置、沉浸页、多选条、右键菜单、队列、弹窗均可交互</span>
 </div>
 </div>
 
@@ -1012,6 +1173,8 @@ mark{color:var(--accent-text);background:transparent;font-weight:700}
 <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
 <symbol id="i-next-in" viewBox="0 0 24 24"><path d="M4 6h11M4 11h8M4 16h8"/><path d="M18 9v9M14.5 15l3.5 3.5L21.5 15"/></symbol>
 <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></symbol>
+<symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M7 14h10"/></symbol>
 </defs></svg>
 
 <script>
@@ -1057,6 +1220,36 @@ const GRADS = [
   'linear-gradient(130deg,#4D6BB0,#1F2A4C)',
   'linear-gradient(130deg,#666B85,#2A2E3E)'
 ];
+/* 演示封面：模拟真实内嵌封面图（实现侧仍为 WIC 解码的真实封面；无封面回退灰色渐变） */
+const ART_GRADS = [
+  'linear-gradient(135deg,#6C5CE7,#2D1B69 55%,#0E1020)',
+  'linear-gradient(135deg,#FF7A59,#B63E3E 55%,#3B1424)',
+  'linear-gradient(135deg,#2EC4B6,#16697A 55%,#0B2B38)',
+  'linear-gradient(135deg,#F6C453,#C46D2E 55%,#3B2412)',
+  'linear-gradient(135deg,#E36FA8,#7A3E9D 55%,#2A1438)',
+  'linear-gradient(135deg,#4D96FF,#22408F 55%,#0E1730)',
+  'linear-gradient(135deg,#8BC34A,#2F6B3A 55%,#11261A)',
+  'linear-gradient(135deg,#B8C0D8,#5A6584 55%,#232A3D)',
+  'linear-gradient(135deg,#FF9F43,#B84A62 55%,#35142B)',
+  'linear-gradient(135deg,#36D1DC,#5B86E5 55%,#16234E)',
+  'linear-gradient(135deg,#FA709A,#FEE140 62%,#3A2440)',
+  'linear-gradient(135deg,#7F7FD5,#86A8E7 55%,#2B3A67)'
+];
+/* 沉浸页背景色对（每首歌一组；实现为封面 1/4 模糊 + 均值色调） */
+const ART_TINTS = [
+  ['#6C5CE7','#2EC4B6','#231A4A','#131A2C','#C9BDF5','#A9DCD6','#DED8EE','#D3E2E8'],
+  ['#FF7A59','#E36FA8','#3B2424','#1B1526','#F3C4B8','#EBC0D5','#E9DADD','#E4DFEA'],
+  ['#2EC4B6','#4D96FF','#163A3C','#101B2E','#A8DCD6','#B6CDF2','#D6E7E6','#D8E2F2'],
+  ['#F6C453','#FF7A59','#3B2D16','#25161A','#F1D9A8','#F3C4B8','#EAE0CD','#EADCD9'],
+  ['#E36FA8','#6C5CE7','#331A38','#1C153A','#EBC0D5','#C9BDF5','#E6D9EA','#DDDAEF'],
+  ['#4D96FF','#36D1DC','#14244A','#122E3A','#B6CDF2','#A9DCD6','#D8E2F2','#D6E7E6'],
+  ['#8BC34A','#2EC4B6','#1B3A1E','#16302C','#C6DFB0','#A8DCD6','#DBE6D6','#D5E5E3'],
+  ['#B8C0D8','#5B86E5','#252B3C','#161D33','#D4D6E5','#B6CDF2','#E3E4EC','#DCE0ED'],
+  ['#FF9F43','#B84A62','#3B2216','#2B1420','#F0CBA0','#E3B3C0','#EAE0D5','#E6DBDF'],
+  ['#36D1DC','#5B86E5','#12303A','#15224A','#A9DCD6','#B6CDF2','#D6E7E6','#D9E1F3'],
+  ['#FA709A','#FEE140','#3A1E2E','#2E2A18','#EFB8CB','#F0DDA8','#E9D9E0','#E9E3D0'],
+  ['#7F7FD5','#86A8E7','#1E2454','#1A2444','#C9C9EE','#BFCFF2','#DFDFF0','#D9E1F1']
+];
 const ACCENTS = [
   ['violet','星云紫','#7C5CFF','#6349CB'],
   ['teal','春水青','#3EC8C4','#23706E'],
@@ -1079,6 +1272,7 @@ const state = {
   queueSelected:-1, filterText:'', searchQuery:'', lyricMode:1,
   volume:0.64, progress:0.36,
   selectedSong:-1,
+  multi: new Set(), selAnchor: null,
   gridMode:{ artists:'grid', albums:'grid' }
 };
 
@@ -1091,6 +1285,23 @@ const fmt = s => `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')
 const span = s => { const h=Math.floor(s/3600), m=Math.floor(s%3600/60); return h ? `${h} 小时 ${String(m).padStart(2,'0')} 分` : `${m} 分钟`; };
 const icon = id => `<svg class="ic"><use href="#${id}"/></svg>`;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+/* 演示封面：返回内联渐变，以及带 has-art 类的占位（真实实现是 WIC 解码后的封面图） */
+const coverBg = i => ART_GRADS[((i % ART_GRADS.length) + ART_GRADS.length) % ART_GRADS.length];
+const coverStyle = i => ` style="background:${coverBg(i)}"`;
+const coverStyleCls = (i, base) => ` class="${base} has-art"${coverStyle(i)}`;
+/* 歌曲格式演示：真实实现取曲目扩展名 + 当前输出采样率/声道 */
+function metaOf(ti){
+  const s = SONGS[ti] || SONGS[0];
+  const fmt = ti % 4 === 0 ? 'MP3 · 320 kbps' : (ti % 4 === 1 ? 'M4A · AAC' : 'FLAC · 16 bit');
+  const rate = ti % 3 === 0 ? '44.1 kHz' : '48 kHz';
+  return [fmt, rate, '立体声'];
+}
+/* 沉浸页动态背景：按当前曲目设置两套主题的背景色对（实现为 1/4 封面 box blur + 均值色调） */
+function applyImmTint(ti){
+  const p = ART_TINTS[((ti % ART_TINTS.length) + ART_TINTS.length) % ART_TINTS.length];
+  const keys = ['--imm-a','--imm-b','--imm-c','--imm-d','--imm-la','--imm-lb','--imm-lc','--imm-ld'];
+  keys.forEach((k, i) => root.style.setProperty(k, p[i]));
+}
 
 /* ============================================================================
    外观状态（主题 / 强调色 / 密度）
@@ -1163,6 +1374,11 @@ function applyPlayback(){
   const s = SONGS[state.cur];
   $('#barTitle').textContent = s[0];
   $('#barSub').textContent = (s[1] || '未知歌手') + (s[2] ? ' · ' + s[2] : '');
+  $('#barCover').style.background = coverBg(state.cur);
+  $('#immArt').style.background = coverBg(state.cur);
+  applyImmTint(state.cur);
+  const metaBox = $('#immMeta');
+  if (metaBox) metaBox.innerHTML = metaOf(state.cur).map(m => `<span class="chip">${esc(m)}</span>`).join('');
   $('#immTitle').textContent = s[0];
   $('#immSub').textContent = (s[1] || '未知歌手') + (s[2] ? ' · ' + s[2] : '');
   const playIcon = state.playing ? 'i-pause' : 'i-play';
@@ -1214,14 +1430,17 @@ function stepTrack(dir){
 function trackRows(list, opts = {}){
   return list.map((ti, i) => {
     const s = SONGS[ti], c = ti === state.cur;
-    const sel = ti === state.selectedSong;
+    const sel = state.multi.has(ti) || (state.multi.size === 0 && ti === state.selectedSong);
+    const action = opts.remove
+      ? `<span class="rm" data-remove="${ti}" title="从歌单移除">${icon('i-close')}</span>`
+      : `<span class="more" data-more="${ti}" title="更多操作">${icon('i-more')}</span>`;
     return `<div class="trow${c ? ' cur' : ''}${sel ? ' sel' : ''}${opts.remove ? ' remove' : ''}" data-song="${ti}" data-idx="${i}">
       <div class="num">${c ? '<span class="eq"><i></i><i></i><i></i></span>' : String(i + 1).padStart(2, '0')}</div>
-      <div class="name"><span class="mini-cover"></span><b>${esc(s[0])}</b></div>
+      <div class="name"><span class="mini-cover"${coverStyle(ti)}></span><b>${esc(s[0])}</b></div>
       <div class="cell">${esc(s[1] || '—')}</div>
       <div class="cell">${esc(s[2] || '—')}</div>
       <div class="time">${fmt(s[3])}</div>
-      ${opts.remove ? `<span class="rm" data-remove="${ti}" title="从歌单移除">${icon('i-close')}</span>` : ''}
+      ${action}
     </div>`;
   }).join('');
 }
@@ -1234,15 +1453,17 @@ function tableHead(){
    ============================================================================ */
 function renderHome(){
   const rootEl = $('.view[data-view="home"]');
+  const secs = SONGS.reduce((n, s) => n + s[3], 0);
   rootEl.innerHTML = `
     <div class="view-head">
       <div class="view-title">全部歌曲 <span>${SONGS.length} 首</span></div>
       <div class="head-actions">
+        <button class="btn sub sm" data-action="shuffle-all">${icon('i-shuffle')}随机播放</button>
         <button class="btn sub sm" data-action="to-artists">${icon('i-person')}歌手</button>
         <button class="btn sm" data-action="play-all">${icon('i-play')}播放全部</button>
       </div>
     </div>
-    <div class="view-lead">本地音乐库 · 共 ${SONGS.length} 首歌曲</div>
+    <div class="view-lead">本地音乐库 · ${SONGS.length} 首歌曲 · ${ARTISTS.length} 位歌手 · ${ALBUMS.length} 张专辑 · ${span(secs)}</div>
     <div class="table" style="margin-top:16px">${tableHead()}<div>${trackRows(SONGS.map((_, i) => i))}</div></div>`;
 }
 
@@ -1262,12 +1483,12 @@ function renderArtists(){
     ${rows.length ? '' : `<div class="empty"><div class="box">${icon('i-person')}</div>曲库里还没有歌手。</div>`}
     <div class="grid artists${mode === 'list' ? ' off' : ''}" id="artistGrid">${rows.map(({ a, i }) => `
       <div class="artist-card" data-artist="${i}">
-        <div class="ava"><span>${esc(a[0][0])}</span><span class="play-badge">${icon('i-play')}</span></div>
+        <div class="ava has-art"${coverStyle(i + 1)}><span>${esc(a[0][0])}</span><span class="play-badge">${icon('i-play')}</span></div>
         <div class="nm">${esc(a[0])}</div><div class="ct">${a[1]} 首 · ${span(a[2])}</div>
       </div>`).join('')}</div>
     <div class="grid-list${mode === 'list' ? ' on' : ''}" id="artistList">${rows.map(({ a, i }) => `
       <div class="list-item" data-artist="${i}">
-        <div class="thumb round">${esc(a[0][0])}<span class="ov">${icon('i-play')}</span></div>
+        <div class="thumb round has-art"${coverStyle(i + 1)}>${esc(a[0][0])}<span class="ov">${icon('i-play')}</span></div>
         <div class="meta"><b>${esc(a[0])}</b><span>${a[1]} 首 · ${span(a[2])}</span></div>
         <span class="count">${String(i + 1).padStart(2, '0')}</span>
       </div>`).join('')}</div>`;
@@ -1289,12 +1510,12 @@ function renderAlbums(){
     ${rows.length ? '' : `<div class="empty"><div class="box">${icon('i-disc')}</div>曲库里还没有专辑。</div>`}
     <div class="grid albums${mode === 'list' ? ' off' : ''}" id="albumGrid">${rows.map(({ a, i }) => `
       <div class="album-card" data-album="${i}">
-        <div class="art"><span class="play-badge">${icon('i-play')}</span></div>
+        <div class="art"${coverStyle(i + 4)}><span class="play-badge">${icon('i-play')}</span></div>
         <div class="nm">${esc(a[0])}</div><div class="sb">${esc(a[1])}</div>
       </div>`).join('')}</div>
     <div class="grid-list${mode === 'list' ? ' on' : ''}" id="albumList">${rows.map(({ a, i }) => `
       <div class="list-item" data-album="${i}">
-        <div class="thumb"><span class="ov">${icon('i-play')}</span></div>
+        <div class="thumb"${coverStyle(i + 4)}><span class="ov">${icon('i-play')}</span></div>
         <div class="meta"><b>${esc(a[0])}</b><span>${esc(a[1])}</span></div>
         <span class="count">${String(i + 1).padStart(2, '0')}</span>
       </div>`).join('')}</div>`;
@@ -1320,7 +1541,7 @@ function renderQueuePage(){
         return `<div class="queue-row${c ? ' cur' : ''}${i === state.queueSelected ? ' selected' : ''}" data-qidx="${i}">
           <div class="drag">${icon('i-drag')}</div>
           <div class="num">${c ? '<span class="eq"><i></i><i></i><i></i></span>' : String(i + 1).padStart(2, '0')}</div>
-          <div class="thumb"></div>
+          <div class="thumb"${coverStyle(ti)}></div>
           <div class="info"><b>${esc(s[0])}</b><span>${esc(s[1] || '未知歌手')}</span></div>
           <div class="cell">${esc(s[2] || '—')}</div><div class="time">${fmt(s[3])}</div>
           <span class="rm" data-qrm="${i}" title="移除">${icon('i-close')}</span>
@@ -1336,7 +1557,7 @@ function renderArtistDetail(i){
   const rootEl = $('.view[data-view="artistDetail"]');
   rootEl.innerHTML = `
     <div class="detail-hero" style="background:${GRADS[i % GRADS.length]}">
-      <div class="detail-cover round">${esc(a[0][0])}</div>
+      <div class="detail-cover round has-art"${coverStyle(i + 1)}>${esc(a[0][0])}</div>
       <div class="detail-info">
         <div class="kind">歌手</div>
         <h1>${esc(a[0])}</h1>
@@ -1359,7 +1580,7 @@ function renderAlbumDetail(i){
   const rootEl = $('.view[data-view="albumDetail"]');
   rootEl.innerHTML = `
     <div class="detail-hero" style="background:${GRADS[(i + 3) % GRADS.length]}">
-      <div class="detail-cover"></div>
+      <div class="detail-cover has-art"${coverStyle(i + 4)}></div>
       <div class="detail-info">
         <div class="kind">专辑</div>
         <h1>${esc(a[0])}</h1>
@@ -1438,12 +1659,21 @@ function renderSearch(){
       <div class="head-actions"><button class="btn sm" data-action="search-play"${hits.length ? '' : ' disabled'}>${icon('i-play')}播放全部</button></div>
     </div>
     ${ah.length ? `<div class="subhead"><h3>歌手</h3></div><div class="sg-row">${ah.map(i => `
-      <div class="sg-card" data-artist="${i}"><div class="av">${esc(ARTISTS[i][0][0])}</div>
+      <div class="sg-card" data-artist="${i}"><div class="av has-art"${coverStyle(i + 1)}>${esc(ARTISTS[i][0][0])}</div>
         <div class="grow"><b>${markQ(ARTISTS[i][0], q)}</b><span>${ARTISTS[i][1]} 首歌曲</span></div></div>`).join('')}</div>` : ''}
     ${lh.length ? `<div class="subhead"><h3>专辑</h3></div><div class="sg-row">${lh.map(i => `
-      <div class="sg-card" data-album="${i}"><div class="av sq"></div>
+      <div class="sg-card" data-album="${i}"><div class="av sq has-art"${coverStyle(i + 4)}></div>
         <div class="grow"><b>${markQ(ALBUMS[i][0], q)}</b><span>${markQ(ALBUMS[i][1], q)}</span></div></div>`).join('')}</div>` : ''}
-    ${hits.length ? `<div class="subhead"><h3>歌曲</h3></div><div class="table">${tableHead()}<div>${trackRows(hits)}</div></div>` : ''}`;
+    ${hits.length ? `<div class="subhead"><h3>歌曲</h3></div><div class="table">${tableHead()}<div>${trackRows(hits)}</div></div>` : ''}
+    ${ah.length || lh.length || hits.length ? '' : `<div class="empty search-empty">
+      <div class="box">${icon('i-search')}</div>
+      <b>没有找到“${esc(q)}”相关结果</b>
+      <span>试试歌曲、歌手、专辑名，或拼音全拼 / 首字母</span>
+      <div class="btn-row">
+        <button class="btn ghost sm" data-action="clear-search">${icon('i-close')}清空搜索</button>
+        <button class="btn sub sm" data-action="go-home">返回首页</button>
+      </div>
+    </div>`}`;
 }
 
 /* ============================================================================
@@ -1510,9 +1740,14 @@ function goForward(){
 }
 function setView(view, opts = {}){
   if (view === 'search' && !opts.keepSearchPage) state.searchQuery = '';
-  if (state.view !== view) state.prevView = state.view;
+  if (state.view !== view) {
+    state.prevView = state.view;
+    state.multi.clear();
+    state.selAnchor = null;
+  }
   state.view = view;
   RENDER[view]();
+  updateSelbar();
   $$('.view').forEach(p => p.classList.toggle('on', p.dataset.view === view));
   $$('.side .nav[data-view]').forEach(n => n.classList.toggle('on', n.dataset.view === view));
   $$('.side .pl').forEach(n => n.classList.remove('on'));
@@ -1540,6 +1775,13 @@ function renderSidePlaylists(){
     <span class="dot" style="background:${TONES[p.tone]}"></span><span class="nm">${esc(p.name)}</span><span class="n">${p.tracks.length}</span></div>`).join('');
   $('#navQueueCount').textContent = state.queue.length;
 }
+function updateSelbar(){
+  const bar = $('#selbar');
+  if (!bar) return;
+  const n = state.multi.size;
+  bar.classList.toggle('show', n > 0 && ['home','search','artistDetail','albumDetail','playlistDetail'].includes(state.view));
+  $('#selCount').textContent = `已选 ${n} 首`;
+}
 function renderQueue(){
   const qpList = $('#qpList');
   if (!qpList) return;
@@ -1547,7 +1789,7 @@ function renderQueue(){
   qpList.innerHTML = state.queue.map((ti, i) => {
     const s = SONGS[ti], c = i === state.cur;
     return `<div class="qp-item${c ? ' cur' : ''}" data-qp="${i}">
-      <div class="thumb"></div>
+      <div class="thumb"${coverStyle(ti)}></div>
       <div class="meta"><b>${esc(s[0])}</b><span>${esc(s[1] || '未知歌手')}</span></div>
       <span class="t">${fmt(s[3])}</span>
       <span class="rm" data-qprm="${i}" title="移除">${icon('i-close')}</span>
@@ -1581,10 +1823,34 @@ $$('.side .nav[data-view]').forEach(n => n.addEventListener('click', () => {
    主区事件（委托）
    ============================================================================ */
 $('.scroller').addEventListener('click', e => {
+  const more = e.target.closest('.trow .more');
+  if (more){
+    const rect = more.getBoundingClientRect();
+    openCtxMenu(rect.left - 150, rect.bottom + 4, +more.dataset.more);
+    return;
+  }
   const row = e.target.closest('.trow');
   if (row && !e.target.closest('.rm')){
-    state.selectedSong = +row.dataset.song;
+    const ti = +row.dataset.song;
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl){
+      if (state.multi.has(ti)) state.multi.delete(ti); else state.multi.add(ti);
+      state.selAnchor = ti;
+      state.selectedSong = ti;
+    } else if (e.shiftKey && state.selAnchor !== null){
+      const list = $$('.view.on .trow').map(r => +r.dataset.song);
+      const a = list.indexOf(state.selAnchor), b = list.indexOf(ti);
+      if (a >= 0 && b >= 0){
+        const [lo, hi] = a < b ? [a, b] : [b, a];
+        for (let k = lo; k <= hi; k++) state.multi.add(list[k]);
+      }
+    } else {
+      state.multi.clear();
+      state.selAnchor = ti;
+      state.selectedSong = ti;
+    }
     RENDER[state.view]();
+    updateSelbar();
     return;
   }
   if (e.target.closest('.rm')){
@@ -1639,15 +1905,39 @@ $('.scroller').addEventListener('contextmenu', e => {
 });
 $('.scroller').addEventListener('dblclick', e => {
   const row = e.target.closest('.trow'); if (!row) return;
+  state.multi.clear();
+  state.selAnchor = null;
   state.selectedSong = +row.dataset.song;
   state.cur = +row.dataset.song;
   state.playing = true;
   state.progress = 0;
   applyPlayback();
   RENDER[state.view]();
+  updateSelbar();
 });
 $('.scroller').addEventListener('input', e => {
   if (e.target.id === 'plFilter'){ state.filterText = e.target.value; renderPlaylistDetail(); }
+});
+
+/* ============================================================================
+   多选浮动条
+   ============================================================================ */
+$('#selbar').addEventListener('click', e => {
+  const b = e.target.closest('[data-sel]');
+  if (!b) return;
+  const items = [...state.multi];
+  const act = b.dataset.sel;
+  if (act === 'next' && items.length){
+    const at = Math.max(0, state.queue.indexOf(state.cur) + 1);
+    state.queue.splice(at, 0, ...items);
+    renderQueue(); renderSidePlaylists(); toast(`已将 ${items.length} 首添加到下一首播放`);
+  } else if (act === 'queue' && items.length){
+    for (const ti of items) if (!state.queue.includes(ti)) state.queue.push(ti);
+    renderQueue(); renderSidePlaylists(); toast(`已加入播放队列（${items.length} 首）`);
+  }
+  state.multi.clear(); state.selAnchor = null;
+  RENDER[state.view]();
+  updateSelbar();
 });
 
 function handleAction(action){
@@ -1688,6 +1978,20 @@ function handleAction(action){
       break;
     }
     case 'add-to-pl': openAddMenu(); break;
+    case 'clear-search': {
+      const input = $('#searchInput');
+      input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles:true }));
+      break;
+    }
+    case 'go-home': {
+      const input = $('#searchInput');
+      input.value = '';
+      state.searchQuery = '';
+      $('#searchBox').classList.remove('has-value');
+      setView('home');
+      break;
+    }
   }
 }
 
@@ -1805,6 +2109,7 @@ $('#navBack').addEventListener('click', goBack);
 $('#navForward').addEventListener('click', goForward);
 $('#themeBtn').addEventListener('click', () => {
   uiState.theme = uiState.theme === 'dark' ? 'light' : 'dark';
+  settingsData.theme = uiState.theme;
   applyTheme();
   syncSettingControls();
 });
@@ -1863,16 +2168,28 @@ $('#volTrack').addEventListener('click', e => {
 $('#volBtn').addEventListener('click', () => { state.volume = state.volume > 0 ? 0 : 0.64; state._volForToast = true; applyPlayback(); });
 function bindSlider(track, onChange){
   let dragging = false;
+  const line = track.closest('.pg-line');
   const set = e => {
     const r = track.getBoundingClientRect();
     onChange(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)));
   };
-  track.addEventListener('pointerdown', e => { dragging = true; track.classList.add('dragging'); set(e); e.preventDefault(); });
+  track.addEventListener('pointerdown', e => { dragging = true; track.classList.add('dragging'); line?.classList.add('dragging'); set(e); e.preventDefault(); });
   track.addEventListener('pointermove', e => { if (dragging) set(e); });
-  window.addEventListener('pointerup', () => { if (dragging){ dragging = false; track.classList.remove('dragging'); } });
+  window.addEventListener('pointerup', () => { if (dragging){ dragging = false; track.classList.remove('dragging'); line?.classList.remove('dragging'); } });
 }
 bindSlider($('#mainTrack'), p => setProgress(p, true));
 bindSlider($('#immTrack'), p => setProgress(p, true));
+/* 底栏进度悬浮时间气泡 */
+function updateProgBubble(e){
+  const track = $('#mainTrack'), bubble = $('#pgBubble');
+  if (!track || !bubble) return;
+  const r = track.getBoundingClientRect();
+  const p = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+  bubble.textContent = fmt(Math.round(SONGS[state.cur][3] * p));
+  bubble.style.left = (p * 100).toFixed(1) + '%';
+}
+$('#mainTrack').addEventListener('pointermove', updateProgBubble);
+$('#mainTrack').addEventListener('pointerdown', updateProgBubble);
 $('#volTrack').addEventListener('wheel', e => {
   e.preventDefault();
   state.volume = Math.min(1, Math.max(0, state.volume + (e.deltaY < 0 ? .05 : -.05)));
@@ -1885,6 +2202,10 @@ $('#volTrack').addEventListener('wheel', e => {
 const qp = $('#qpOverlay');
 $('#queueToggle').addEventListener('click', () => { renderQueue(); qp.classList.toggle('show'); });
 $('#qpClose').addEventListener('click', () => qp.classList.remove('show'));
+$('#qpClear').addEventListener('click', () => {
+  state.queue = []; state.queueSelected = -1;
+  renderQueue(); applyPlayback(); toast('播放队列已清空');
+});
 qp.addEventListener('click', e => { if (e.target === qp) qp.classList.remove('show'); });
 $('#qpList').addEventListener('click', e => {
   const rm = e.target.closest('[data-qprm]');
@@ -1953,6 +2274,7 @@ const settingsData = {
   showCovers:true, rounded:true,
   resume:true, autoNext:true, rememberMode:true, rememberVol:true, replayGain:false,
   fade:'150', defaultMode:'repeat', closeAction:'tray',
+  theme:'dark',
   hotkeys:[
     ['播放 / 暂停','Ctrl+Alt+Space'], ['上一首','Ctrl+Alt+Left'], ['下一首','Ctrl+Alt+Right'],
     ['快退 5 秒','Ctrl+Alt+Down'], ['快进 5 秒','Ctrl+Alt+Up'], ['音量加','Ctrl+Alt+='],
@@ -1960,6 +2282,7 @@ const settingsData = {
   ],
   device:'系统默认', buffer:'默认'
 };
+let scanTimer = null;
 const PAGE_HTML = {
   library: () => `
     <h3>媒体库</h3>
@@ -1977,14 +2300,8 @@ const PAGE_HTML = {
       <div class="srow"><div><div class="k">递归扫描子目录</div><div class="d">包含所选文件夹下的所有子目录</div></div>${switchHtml('recursive')}</div>
       <div class="srow"><div><div class="k">扫描完成通知</div><div class="d">扫描结束后显示结果提示</div></div>${switchHtml('scanNotify')}</div>
       <div style="padding-top:12px"><button class="btn sm" data-set="scan">${icon('i-music')}开始扫描</button></div>
-    </div>
-    <div class="panel">
-      <h4>曲库统计</h4>
-      <div class="stat-line"><b>324</b> 首 · <b>188</b> 张专辑 · <b>42</b> 位歌手 · 总时长 <b>32 小时 18 分</b></div>
-      <div class="stat-line"><b>126</b> 首播放过 · 累计 <b>1842</b> 次播放</div>
-      <div class="stat-cols">
-        <div><h5>最常播放</h5><div class="stat-line">1. 半岛铁盒 · 6 次<br>2. 爱我还是他 · 4 次<br>3. Clocks · 3 次</div></div>
-        <div><h5>最近播放</h5><div class="stat-line">1. 爱情转移<br>2. 爱我别走<br>3. Get Lucky</div></div>
+      <div class="progress-line" id="scanLine" style="display:none">
+        <div class="bar"><i id="scanBar"></i></div><span class="t" id="scanTxt">正在扫描…</span>
       </div>
     </div>`,
   look: () => `
@@ -1992,9 +2309,12 @@ const PAGE_HTML = {
     <div class="lead">主题、强调色与界面细节，让播放器更符合你的习惯。</div>
     <div class="panel">
       <h4>主题</h4>
-      <div class="srow"><div><div class="k">配色模式</div><div class="d">选择浅色、深色或跟随系统</div></div>
-        <div class="seg" data-seg="theme">${segHtml('theme', ['light','dark','system'], ['浅色','深色','跟随系统'])}</div></div>
-      <div class="srow"><div><div class="k">界面密度</div><div class="d">影响列表行高与间距</div></div>
+      <div class="theme-cards">
+        <button class="theme-card" data-theme-opt="light"><span class="tp light"><span class="tp-side"><i></i><i class="on"></i><i></i></span><span class="tp-body"><i class="h"></i><i></i><i class="c"></i><i></i></span></span><span><b>浅色</b><small>明亮清爽</small></span></button>
+        <button class="theme-card" data-theme-opt="dark"><span class="tp dark"><span class="tp-side"><i></i><i class="on"></i><i></i></span><span class="tp-body"><i class="h"></i><i></i><i class="c"></i><i></i></span></span><span><b>深色</b><small>专注沉浸</small></span></button>
+        <button class="theme-card" data-theme-opt="system"><span class="tp system"><span class="tp-side"><i></i><i class="on"></i><i></i></span><span class="tp-body"><i class="h"></i><i></i><i class="c"></i><i></i></span></span><span><b>跟随系统</b><small>随 Windows 切换</small></span></button>
+      </div>
+      <div class="srow" style="margin-top:14px"><div><div class="k">界面密度</div><div class="d">影响列表行高与间距（紧凑 / 标准 / 宽松）</div></div>
         <div class="seg" data-seg="density">${segHtml('density', ['compact','normal','loose'], ['紧凑','标准','宽松'])}</div></div>
     </div>
     <div class="panel">
@@ -2012,7 +2332,7 @@ const PAGE_HTML = {
     <div class="lead">控制曲目如何播放、续播与切歌行为。</div>
     <div class="panel">
       <h4>播放行为</h4>
-      <div class="srow"><div><div class="k">恢复上次播放位置</div><div class="d">重新打开曲目时从上次的位置继续</div></div>${switchHtml('resume')}</div>
+      <div class="srow"><div><div class="k">恢复上次播放位置</div><div class="d">仅重新启动软件时恢复上次退出时的曲目与进度；点歌从头播放</div></div>${switchHtml('resume')}</div>
       <div class="srow"><div><div class="k">自动播放下一首</div><div class="d">当前曲目结束后自动接续播放</div></div>${switchHtml('autoNext')}</div>
       <div class="srow"><div><div class="k">记住播放模式</div><div class="d">重启后保留上次使用的播放模式</div></div>${switchHtml('rememberMode')}</div>
       <div class="srow"><div><div class="k">记住音量</div><div class="d">重启后保留上次的音量大小</div></div>${switchHtml('rememberVol')}</div>
@@ -2031,7 +2351,10 @@ const PAGE_HTML = {
       <h4>关闭窗口时</h4>
       <div class="srow"><div class="grow"><div class="k">点窗口关闭键后的行为</div><div class="d">最小化到托盘会继续播放</div></div>
         <div class="seg" data-seg="closeAction">${segHtml('closeAction', ['ask','tray','quit'], ['每次询问','最小化到托盘','直接退出'])}</div></div>
-    </div>
+    </div>`,
+  shortcuts: () => `
+    <h3>快捷键</h3>
+    <div class="lead">全局快捷键可在任意窗口触发；点击右侧按键开始录制，Esc 取消。</div>
     <div class="panel">
       <h4>全局快捷键<span class="hint">点右侧按键开始录制</span></h4>
       ${settingsData.hotkeys.map(([k, v], i) => `<div class="hotkey-row"><div class="k">${k}</div>
@@ -2077,8 +2400,15 @@ const PAGE_HTML = {
     </div>`,
   spec: () => `
     <h3>设计规范</h3>
-    <div class="lead">狗蛋音乐 · Soft Flat —— 平铺色面、1px 细边、文字三级层次，一套强调色贯穿全局。</div>
-    <div class="panel">
+    <div class="lead">狗蛋音乐 · Soft Flat（v3）—— 平铺色面、1px 细边、三级文字、一套强调色；所有视觉与动效均在当前 GDI / GDI+ 技术栈内可实现，不依赖 WebView、CSS 滤镜或新依赖。</div>
+    <nav class="spec-toc">
+      <a href="#sp-tokens">色彩</a><a href="#sp-accent">强调色</a><a href="#sp-type">字体</a>
+      <a href="#sp-layout">间距与圆角</a><a href="#sp-rules">组件</a><a href="#sp-states">状态</a>
+      <a href="#sp-pages">页面</a><a href="#sp-imm">沉浸页</a>
+      <a href="#sp-motion">动效</a><a href="#sp-overlays">弹层</a>
+      <a href="#sp-gdi">GDI 映射</a><a href="#sp-check">验收</a>
+    </nav>
+    <div class="panel spec-section" id="sp-tokens">
       <h4>色彩令牌</h4>
       <div class="swatches-wrap"><div class="swatch-row">
         ${[['bg','#0F1117'],['side','#12141B'],['panel','#171A21'],['panel2','#1E222B'],['cover','#242833']].map(([n,c]) => {
@@ -2089,89 +2419,174 @@ const PAGE_HTML = {
       </div></div>
       <p style="font-size:11px;color:var(--t3);line-height:1.8;margin-top:20px">深色下层级顺序为 bg(0F1117) &lt; side(12141B) &lt; panel(171A21) &lt; panel2(1E222B) &lt; cover-empty(242833)。文字三级 t1/t2/t3 分别用于标题与正文、次级信息、占位与计数；强调色只用于可交互与当前状态。所有令牌来自 <code style="font-family:var(--mono);color:var(--accent-text)">src/theme.rs</code>，不新增第二套颜色。</p>
     </div>
-    <div class="panel">
+    <div class="panel spec-section" id="sp-accent">
       <h4>强调色（5 组，填充 / 文字分离）</h4>
       <div class="swatch-row">${ACCENTS.map(a => `<div class="swatch" style="background:${uiState.theme==='dark'?a[2]:a[3]}"><span>${a[1]}</span></div>`).join('')}</div>
       <p style="font-size:11px;color:var(--t3);line-height:1.8;margin-top:22px">大色块用 <code style="font-family:var(--mono);color:var(--accent-text)">accent_fill</code> 填充、深墨色 <code style="font-family:var(--mono);color:var(--accent-text)">on_accent</code> 压字；小文字 / 小图标用按深浅主题校正的 <code style="font-family:var(--mono);color:var(--accent-text)">accent_text</code>，保证 ≥ 4.5:1。禁止把强调色直接用作小字。</p>
     </div>
-    <div class="panel">
+    <div class="panel spec-section" id="sp-type">
       <h4>字号阶梯</h4>
       <div class="type-row"><span class="t">F_DETAIL 34/700</span><span class="s" style="font-size:34px;font-weight:700;line-height:1.2">详情主标题</span></div>
-      <div class="type-row"><span class="t">F_4XL 23/700</span><span class="s" style="font-size:23px;font-weight:700">页面标题</span></div>
-      <div class="type-row"><span class="t">F_3XL 20/700</span><span class="s" style="font-size:20px;font-weight:700">分组标题</span></div>
+      <div class="type-row"><span class="t">F_4XL 23/700</span><span class="s" style="font-size:23px;font-weight:700">页面标题 · 统计数字</span></div>
       <div class="type-row"><span class="t">F_IMM 21/700</span><span class="s" style="font-size:21px;font-weight:700">沉浸页歌名</span></div>
-      <div class="type-row"><span class="t">F_MD 13/600</span><span class="s" style="font-size:13px;font-weight:600">歌曲名 · 设置项标题</span></div>
-      <div class="type-row"><span class="t">F_SM 12/400</span><span class="s" style="font-size:12px">次级信息 · 说明文字</span></div>
-      <div class="type-row"><span class="t">F_XS 11/400</span><span class="s" style="font-size:11px">表头 · 时长 · 计数</span></div>
-      <div class="type-row"><span class="t">F_10 mono</span><span class="s" style="font-size:10px;font-family:var(--mono)">时间码 · 弱角标</span></div>
-      <p style="font-size:11px;color:var(--t3);line-height:1.8;margin-top:10px">未新增字号档位；最小 10 仅用于等宽时间码与极弱角标，避免 ClearType 下发虚。</p>
+      <div class="type-row"><span class="t">F_XL 16/600</span><span class="s" style="font-size:16px;font-weight:600">详情区块标题</span></div>
+      <div class="type-row"><span class="t">F_MD 13/600</span><span class="s" style="font-size:13px;font-weight:600">歌曲名 · 设置项标题 · 侧栏导航</span></div>
+      <div class="type-row"><span class="t">F_SM 12/400</span><span class="s" style="font-size:12px">次级信息 · 说明文字 · 列表单元格</span></div>
+      <div class="type-row"><span class="t">F_XS 11/400</span><span class="s" style="font-size:11px">表头 · 时长 · 计数 · 按钮小号</span></div>
+      <div class="type-row"><span class="t">F_10 mono</span><span class="s" style="font-size:10px;font-family:var(--mono)">时间码 · 弱角标 · 队列副标题</span></div>
+      <p style="font-size:11px;color:var(--t3);line-height:1.8;margin-top:10px">未新增字号档位；最小 10 仅用于等宽时间码与极弱角标，避免 ClearType 下发虚。设置侧栏标题 18/700 为唯一字面量例外；歌词阶梯 23（当前）/ 16（邻近）/ 14（其余），译文 13/12；头像首字母 18/34/48。</p>
     </div>
-    <div class="panel">
+    <div class="panel spec-section" id="sp-layout">
       <h4>圆角与间距</h4>
       <div class="radius-row">
         ${[[5,'R_XS'],[6,'R_SM'],[7,'R_THUMB'],[8,'R_MD'],[10,'R_MENU'],[12,'R_LG'],[14,'R_XL'],[16,'R_2XL']].map(([r,n]) => `<div class="radius-box" style="border-radius:${r}px"><span>${n}<br>${r}</span></div>`).join('')}
       </div>
       <p style="font-size:11px;color:var(--t3);line-height:1.8;margin-top:26px">间距取 8pt 网格：4 / 8 / 12 / 16 / 20 / 24。布局常量：侧栏宽 <code style="font-family:var(--mono);color:var(--accent-text)">clamp(180, 20%, 244)</code>、顶栏 64、播放栏 104、内容左右 28、顶 26、表头 32、行高 46/54/64（紧凑/标准/宽松）、队列 52/60/68、卡片列表 54/62/72。</p>
     </div>
-    <div class="panel">
+    <div class="panel spec-section" id="sp-rules">
       <h4>组件规则</h4>
       <ul class="rule-list">
-        <li>按钮：主按钮强调色填充 + 深墨字；次按钮 panel2 填充；幽灵按钮透明 + 描边。禁用统一 40% 不透明度，不响应 hover。</li>
-        <li>卡片与面板：panel 填充 + 1px line 描边，圆角 12；不使用投影扩散光晕。</li>
-        <li>列表行：悬停 bg-hover、选中 bg-active、当前曲 3px 强调色竖条；行底整行宽，圆角 8。</li>
-        <li>选中态不使用整行强调色填充，保持文字可读；当前曲标题用 accent_text。</li>
-        <li>图标 16px 线性，来自系统图标字体；同一语义只有一个图标，不允许手写矢量坐标。</li>
-        <li>焦点：2px 强调色描边，偏移 2px；搜索框聚焦时外扩 3px 柔和光晕。</li>
+        <li>按钮六类：主（accent_fill + on_accent，hover 叠 10% 白 / 按下 10% 黑）、次（panel2 + line-2 边）、幽灵（透明 + line-2 边）、图标（仅热区）、图上白（Light）、图上幽灵（GhostOnLight）。高 34 / 小号 30 / 详情 38；禁用统一 40% 不透明度且不响应 hover。</li>
+        <li>卡片与面板：panel 填充 + 1px line 描边，圆角 12，不使用渐变与彩色投影；仅有文字层级，不做玻璃拟态。</li>
+        <li>列表行：高 46/54/64（密度）；悬停 bg-hover、单选/多选 accent-soft、当前曲 bg-active + 3px 强调色竖条 + accent-text 标题 + 静态均衡器；行底整行宽、圆角 8；悬停时行尾时长替换为「⋯」更多键（打开同一套右键菜单）。</li>
+        <li>弹层、队列小窗、Toast 顶部加 1px 内高光（--highlight），配合 SDF 阴影；不使用 CSS 扩散投影。</li>
+        <li>图标来自系统图标字体，同一语义只有一个图标；按字形墨迹框归一到 size×0.75 的视觉边长，禁止在实现中手写矢量坐标。</li>
+        <li>焦点：键盘焦点/搜索框聚焦使用 2px 强调色描边或 3px accent-soft 外扩光晕；原生 EDIT 保持系统 I 型光标。</li>
       </ul>
     </div>
-    <div class="panel">
+    <div class="panel spec-section" id="sp-pages">
       <h4>页面结构与切换</h4>
       <dl class="kv">
-        <dt>视图</dt><dd>首页（全部歌曲）→ 歌手 → 专辑 → 播放队列 → 歌单总览 → 歌单详情；歌手 / 专辑详情；搜索叠加态</dd>
+        <dt>视图</dt><dd>首页（全部歌曲）→ 歌手 → 专辑 → 播放队列 → 歌单总览 → 歌单详情；歌手 / 专辑详情；搜索叠加态；设置 6 分页（媒体库 / 外观 / 播放 / 快捷键 / 音频 / 关于）</dd>
         <dt>返回 / 前进</dt><dd>顶栏左侧圆形按钮；历史栈上限 64；无历史时禁用（原型简化为主页 / 上一页）</dd>
-        <dt>进入搜索</dt><dd>输入即切入搜索页；清空或 Esc 退出，外部点击失焦</dd>
-        <dt>切换动效</dt><dd>内容区 10px 上滑 + 淡入，200ms；设置分页 8px 上滑 200ms，弹层 6px 上移 200ms；均为 anim.rs 固定帧</dd>
-        <dt>滚动</dt><dd>只有内容区滚动，标题与表头固定；滚动条仅在溢出时出现，8px 视觉、10px 热区</dd>
+        <dt>进入搜索</dt><dd>输入即切入搜索页；清空或 Esc 退出，外部点击失焦；搜索框空态显示 Ctrl F 快捷键提示</dd>
+        <dt>切换动效</dt><dd>内容区 10px 上滑 + 满不透明度淡入，200ms；设置分页仅右侧内容区淡入（侧栏静止不抖动），200ms；弹层 6px 上移 + 淡入，200ms；均为 anim.rs 固定帧</dd>
+        <dt>滚动</dt><dd>只有内容区滚动，标题与表头固定；滚动条仅在溢出时出现，8px 视觉、10px 热区；首页与全部歌曲页只滚列表</dd>
         <dt>对应实现</dt><dd>src/ui/content.rs（派发 / 命中 / 滚动上限）、src/state（View 与历史栈）</dd>
       </dl>
     </div>
-    <div class="panel">
+    <div class="panel spec-section" id="sp-imm">
       <h4>沉浸页规则</h4>
       <dl class="kv">
-        <dt>层级</dt><dd>覆盖全窗（无侧栏 / 顶栏 / 底栏），两栏各半：左侧封面与控制，右侧歌词</dd>
-        <dt>背景</dt><dd>封面 1/4 分辨率 + 三次箱式模糊 + 封面平均色淡叠层；深色压暗约 63%（scrim 160/255），不使用实时模糊滤镜</dd>
-        <dt>歌词</dt><dd>逐行；当前句 23/700、邻近 16/90%、其余 14/58%；上下 12% 渐隐；点击歌词跳句</dd>
-        <dt>歌词模式</dt><dd>右下角系统文本图标展开「原文 / 双语 / 翻译」，向上弹出，点外部或 Esc 收起</dd>
-        <dt>进度</dt><dd>拖动预览、松手 seek；不弹时间卡片，保持旋钮可见；音量区滚轮 ±5% 并弹 OSD</dd>
+        <dt>层级</dt><dd>覆盖全窗（无侧栏 / 顶栏 / 底栏），两栏各半：左侧封面 + 元信息 + 控制 + 进度，右侧歌词</dd>
+        <dt>背景</dt><dd>封面 1/4 分辨率 + 三次箱式模糊 + 封面平均色淡叠层；深色压暗约 63%（scrim 160/255），不使用实时模糊滤镜；原型用径向渐变模拟随封面变化的色调，实现侧只绘制模糊后的封面位图</dd>
+        <dt>封面</dt><dd>min(252px, 52%)，圆角 14，阴影与 1px 细边；无封面用 cover-empty 平色</dd>
+        <dt>元信息</dt><dd>歌名 21/700、歌手·专辑 12、格式 / 采样率 / 声道三枚 20 高 chip（真实实现取扩展名与当前输出参数）</dd>
+        <dt>歌词</dt><dd>逐行；当前句 23/700、邻近 16/80%、其余 14/58%；译文当前 13/72%、其余 12/42%；上下 12% 渐隐；点击歌词跳句</dd>
+        <dt>控制</dt><dd>播放键 52 白实心圆（图标 22），上一首/下一首 21，间距 28；进度轨 3px，悬停/拖动 4px 并显示 9px 旋钮；不弹时间卡片</dd>
+        <dt>歌词模式</dt><dd>右下角系统文本图标展开「原文 / 双语 / 翻译」，向上弹出，宽 112、带 5px 当前圆点，点外部或 Esc 收起</dd>
         <dt>对应实现</dt><dd>src/ui/immersive.rs、src/layout.rs（imm_* 锚点）、src/ui/icons.rs（Icon::Lyric = E7BC）</dd>
       </dl>
     </div>
-    <div class="panel">
+    <div class="panel spec-section" id="sp-motion">
+      <h4>动效规范（anim.rs 固定帧）</h4>
+      <table class="spec-tbl">
+        <thead><tr><th>场景</th><th>时长 / 曲线</th><th>位移</th><th>透明度</th><th>GDI 实现</th></tr></thead>
+        <tbody>
+          <tr><td>页面切换</td><td>200ms · ease-out</td><td>内容区 +10px 上滑</td><td>0→1 整区淡入</td><td>draw_main 偏移 + 底色蒙版 fade_overlay((1-p)*255)，期间整帧 paint_all</td></tr>
+          <tr><td>设置分页</td><td>200ms · ease-out</td><td>无（侧栏静止）</td><td>右侧内容区 0→1</td><td>仅对 settings_side_w..w 盖底色蒙版</td></tr>
+          <tr><td>弹层进入（菜单/弹窗/队列小窗/字幕菜单）</td><td>200ms · ease-out</td><td>+6px 上移</td><td>0→1</td><td>矩形上移 + 底色蒙版；确认框遮罩随进度淡入</td></tr>
+          <tr><td>悬停</td><td>140ms · ease-out</td><td>无</td><td>bg-hover / 叠层 alpha 0→1</td><td>hover_mix 乘以叠层 alpha；离开即停，不保留空转帧</td></tr>
+          <tr><td>按压</td><td>140ms</td><td>播放键缩放 0.97→1.0</td><td>按下叠层</td><td>press_scale 由 step_anim 推进</td></tr>
+          <tr><td>Toast / OSD</td><td>入 140ms / 出 160ms</td><td>入 +6px，出 +6px</td><td>出阶段整卡渐隐</td><td>位移 + 底色蒙版淡出，TOAST_TIMER 清理</td></tr>
+          <tr><td>歌词切句</td><td>240ms</td><td>滚动 15%/帧</td><td>字号 16→23 / 23→16</td><td>lrc_y + D_LYRIC 插值；不新增运行时状态</td></tr>
+          <tr><td>滚动条淡出</td><td>12 帧保持 + 0.07/帧</td><td>无</td><td>alpha 160→255→淡出</td><td>仅失效右侧 12px 窄带 DIRTY_SCROLL</td></tr>
+        </tbody>
+      </table>
+      <p class="spec-note">不实现退出动画与贝塞尔逐帧曲线；ease-out 采用 <code>1-(1-p)³</code>（近似 cubic-bezier(.2,.8,.25,1)）。所有动效由 State::step_anim 时间驱动，空闲 0 CPU；原型里的 CSS transition 仅作观感预览。</p>
+    </div>
+    <div class="panel spec-section" id="sp-components">
+      <h4>组件细节规格</h4>
+      <table class="spec-tbl">
+        <thead><tr><th>组件</th><th>尺寸 / 间距</th><th>颜色 / 状态</th></tr></thead>
+        <tbody>
+          <tr><td>按钮</td><td>h34 pad 0 16；sm h30 pad 0 13 字号 11；dbtn h38 pad 0 20；图标 14（dbtn 16）gap 7（dbtn 8）</td><td>Primary accent_fill + on_accent；Secondary panel2 + line-2；Ghost 透明 + line-2 t2；hover 叠白/黑 10%；disabled .4 opacity</td></tr>
+          <tr><td>图标按钮</td><td>.ib 30×30 r8；.round 30 圆；小窗 X 26×26 r8；沉浸圆键 34；图标 14–17</td><td>t3 → hover t1 + bg-hover；激活 accent；禁用 35%（顶栏前进/后退）</td></tr>
+          <tr><td>工具胶囊</td><td>h30 pad 0 13 gap 6 图标 13 字号 11</td><td>line-2 边 + t2；悬停 bg-hover t1；选中 accent-soft 无边框 + accent_text 600；禁用 40%</td></tr>
+          <tr><td>分段控件</td><td>容器 panel2 + line(r8) pad 3 gap 2；按钮 h28 pad 0 14 r6 字号 11</td><td>激活 accent_fill + on_accent 600；未激活 t2 hover t1；只读态容器 .72 opacity，激活项 panel + line-2 + accent_text</td></tr>
+          <tr><td>开关</td><td>40×22 r99；圆点 16 白色，inset 3</td><td>关 ctrl-line；开 accent_fill；整行可点 + 按压 active；焦点 2px accent 外环</td></tr>
+          <tr><td>输入框</td><td>搜索 h34 r99 pad 0 12 0 14；筛选 h30 r8 w200 pad 0 10</td><td>panel 底 + line-2 边；聚焦 accent 边 + 3px accent-soft 光晕；占位 t3；右侧清空键 20 圆 r10</td></tr>
+          <tr><td>标签 / 键帽</td><td>chip h22 pad 0 9 r99 字号 10；kbd h18 pad 0 5 r5 mono 10</td><td>chip panel2 + t2；acc 变体 accent-soft + accent_text；kbd line-2 边 + panel2 + t3</td></tr>
+          <tr><td>歌曲行</td><td>列 36 / 2fr / 1fr / 1fr / 50，pad 0 10，gap 12；封面 34 r5；歌名 13/600，单元格 12 t2，时长 11 t3 mono</td><td>悬停 bg-hover；当前 bg-active + 3px 强调竖条 + eq + accent_text 标题；多选 accent-soft；悬停显示 24×24「⋯」（替代时长）</td></tr>
+          <tr><td>队列整页行</td><td>列 26 / 30 / 38 / 2fr / 1fr / 50 / 26，pad 0 12，gap 12；封面 38 r6；两行标题 12/600 + 11/t3</td><td>拖拽手柄 14 t3；当前 bg-active + eq；选中 accent-soft；移除键 24×24 悬停出现；拖拽源行 .4、插入线 2px accent</td></tr>
+          <tr><td>队列小窗</td><td>340 宽；头 52（标题 13/700 + 计数 11/t3 + 清空/关闭 26）；列表 pad 6；行 52 pad 0 10 gap 10；封面 36 r5</td><td>panel + line-2 + 阴影；当前 bg-active；悬停 bg-hover；移除 22×22 悬停出现；内部滚动条 8px</td></tr>
+          <tr><td>多选条</td><td>底栏上方 18 居中；胶囊 panel + line-2 + 阴影；pad 6 7 6 14；按钮 h30 r99 panel2 pad 0 12 字号 11</td><td>显示「已选 N 首」；下一首播放 / 加入队列 / 取消（ghost）；仅在曲目列表型页面出现</td></tr>
+          <tr><td>空态</td><td>44×44 panel2 r12 图标 20 t3 + 12/t3 文案；搜索空态 56×56 r14 + 15/600 标题 + 12/t3 说明 + 按钮行</td><td>整体垂直居中；曲库为空时附主按钮「添加音乐文件夹」；不画整块大卡片</td></tr>
+          <tr><td>Toast / Tooltip</td><td>Toast h36 r12 pad 0 16 min80，距底栏 18；Tooltip h26 r6 pad 0 9 字号 11</td><td>Toast panel + line-2 + 阴影；Tooltip t1 底 + bg 色文字；无阴影</td></tr>
+          <tr><td>右键菜单</td><td>min 212，pad 6，r10；项 h34 pad 0 10 gap 10 图标 14 字号 12；分隔线 1px 间距 5</td><td>panel + line-2 + 阴影；悬停 bg-hover t1；危险项 danger；屏幕边界自动翻转</td></tr>
+          <tr><td>确认框</td><td>420 宽（max calc(100%-40)）；pad 20 r14；标题 16/700 + 12/t3 正文；复选 16 r4；按钮 h34 pad 0 18 r99 gap 10</td><td>遮罩深 .44 / 浅 .28 淡入；取消 ghost、主 accent_fill、删除 danger 红；卡片 6px 入位</td></tr>
+          <tr><td>封面占位</td><td>源图 256px；尺寸 34/38/44/60/176/252 对应圆角 5/6/7/8/14/14；歌手圆形</td><td>真实封面按合成表面色盖 1px 遮罩环；无封面 150° 灰阶渐变 cover_top→cover_empty；原型彩色封面仅为演示模拟</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="panel spec-section" id="sp-states">
+      <h4>交互状态矩阵</h4>
+      <table class="spec-tbl">
+        <thead><tr><th>状态</th><th>背景 / 描边</th><th>文字 / 图标</th><th>动效 / 约束</th></tr></thead>
+        <tbody>
+          <tr><td>默认</td><td>按组件语义（panel / panel2 / 透明）</td><td>按层级 t1 / t2 / t3</td><td>无</td></tr>
+          <tr><td>悬停</td><td>bg-hover 叠层或组件指定 hover 底色；按钮/胶囊边线升 ctrl-line</td><td>升一档（t3→t2→t1；accent_text 保持）</td><td>140ms hover_mix 淡入；禁用无 hover</td></tr>
+          <tr><td>按下</td><td>bg-active；主按钮叠 10% 黑</td><td>不变</td><td>播放键缩放 0.97；无位移</td></tr>
+          <tr><td>当前 / 选中</td><td>当前曲 bg-active + 3px accent 竖条；多选 accent-soft；分段激活 accent_fill</td><td>当前曲标题 accent_text；分段 on_accent</td><td>不以整行强调色填充，保持可读</td></tr>
+          <tr><td>键盘焦点</td><td>2px accent 描边 + 2px 偏移（输入框 3px accent-soft 光晕）</td><td>不变</td><td>仅键盘可见，不使用鼠标点击时出现</td></tr>
+          <tr><td>禁用</td><td>40% 不透明度（顶栏前进/后退 35%）</td><td>同比例弱化</td><td>不响应 hover / 按压 / 提示</td></tr>
+          <tr><td>拖拽</td><td>滑块 4px 高 + 9px 旋钮；队列源行 .4 + 2px accent 插入线</td><td>时间气泡 / 抓取状态</td><td>指针切换：抓取=移动、滑块=左右调整</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="panel spec-section" id="sp-icons">
+      <h4>图标规范（系统字体）</h4>
+      <ul class="rule-list">
+        <li>唯一来源：Segoe Fluent Icons（Win11）→ Segoe MDL2 Assets（Win10 回退）；启动时用真实字体族名探测，缺字形用 fallback 码位，再缺则静默跳过，不画豆腐块。</li>
+        <li>按 GetGlyphOutlineW(GGO_METRICS) 墨迹框把每个字形归一到 size×0.75 的最长可见边并居中，使同一 size 的视觉大小一致；调用方不按图标补偿字号。</li>
+        <li>线性图标语义尺寸：14 按钮内 / 16 常用控件 / 17–21 传输与沉浸控制 / 34 输入类图标键 / 20 空态 box；灰度抗锯齿（ANTIALIASED_QUALITY）。</li>
+        <li>常用码位：Home E80F、Person E77B、Disc E93C、Music E90B、Playlist E8FD、Folder E8B7、Search E721、Gear E713、Moon E708、Sun E706、Play E768、Pause E769、Prev E892、Next E893、Volume E767、Mute E74F、RepeatAll E8EE、RepeatOne E8ED、Shuffle E8B1、Plus E710、Trash E74D、Grid E8A9、List EA37、Drag E784、Locate E81D、Info E946、Headphone E7F6、Palette E790、Expand E740、Lyric E7BC、Check E73E、Copy E8C8、More E712、Lock E72E、Unlock E785、Close E8BB、Chevron E76B/E76C/E70D、Min E921/Max E922/Restore E923。</li>
+        <li>系统图标字体按语义选最近字形并在 icons.rs 登记码位与 fallback（如 Keyboard=E765）；禁止引入 SVG 资产或手写路径坐标。</li>
+      </ul>
+    </div>
+    <div class="panel spec-section" id="sp-overlays">
       <h4>弹层与状态</h4>
       <dl class="kv">
-        <dt>右键菜单</dt><dd>曲目与「加入歌单」共用一套弹层（CtxKind）；6px 入位，200ms；点外部或 Esc 收起</dd>
-        <dt>确认框</dt><dd>退出确认与歌单删除确认共用 modal_card；遮罩随进度淡入；危险操作使用红色实心按钮</dd>
-        <dt>队列小窗</dt><dd>340 宽，贴右下，底栏上方 14，最高 60%；行高 52；滚动条在内部 8px</dd>
-        <dt>Toast / OSD</dt><dd>底部居中，底栏上方 18；36 高、圆角 12；进入上滑 6px，到期前 160ms 淡出</dd>
+        <dt>右键菜单</dt><dd>曲目 5 项（播放 / 下一首播放 / 加入歌单 / ─ / 复制歌曲信息 / 在曲库中显示）与「加入歌单」共用一套弹层（CtxKind）；6px 上移 + 淡入，200ms；点外部或 Esc 收起；自动翻转避开屏幕边界</dd>
+        <dt>确认框</dt><dd>退出确认与歌单删除确认共用 modal_card；遮罩随进度淡入；取消幽灵、主按钮 accent_fill、危险操作红色实心按钮；复选框 16px</dd>
+        <dt>队列小窗</dt><dd>340 宽，贴右下，底栏上方 14，最高 60%；header 52（含清空/关闭），list padding 6，行高 52；滚动条在内部 8px</dd>
+        <dt>Toast / OSD</dt><dd>底部居中，底栏上方 18；36 高、圆角 12；进入 140ms 上滑 6px + 淡入，到期前 160ms 淡出；停留 1.2–2.6s</dd>
+        <dt>悬浮提示</dt><dd>26 高、r6、t1 底 + bg 色文字；跟随悬停图标键，自动避让窗口边缘</dd>
         <dt>命中顺序</dt><dd>确认框 → 右键菜单 → 队列小窗 → 设置 → 沉浸 → 顶栏 → 网格工具 → 底栏/侧栏/内容；唯一入口 ui/mod.rs::hit_test</dd>
         <dt>指针</dt><dd>可点=手型、拖拽=移动、滑块/滚动条=左右调整、输入框=I 型</dd>
       </dl>
     </div>
-    <div class="panel">
+    <div class="panel spec-section" id="sp-gdi">
       <h4>GDI / GDI+ 落地映射</h4>
       <dl class="kv">
-        <dt>圆角与描边</dt><dd>GdipCreatePath + AddArc 四角；描边 1px，悬停/聚焦叠层用 ARGB 填充</dd>
-        <dt>渐变</dt><dd>LinearGradientBrush 仅用于主按钮、Logo、详情 Banner、卡片底；不使用径向渐变</dd>
-        <dt>阴影</dt><dd>GDI+ 半透明层 / DWM 系统窗口阴影；不做 CSS 式扩散阴影</dd>
-        <dt>模糊</dt><dd>低分辨率 DIB + box blur（沉浸页背景）；不用 backdrop-filter</dd>
-        <dt>动效</dt><dd>anim.rs 固定帧驱动：页面与弹层 200ms / 悬停 140ms / 歌词 240ms / Toast 180ms 入、160ms 出；不实现贝塞尔逐帧曲线</dd>
-        <dt>图标</dt><dd>Segoe Fluent Icons → Segoe MDL2 Assets，缺字形时静默跳过；预览中的 SVG 仅为语义对照</dd>
-        <dt>文字</dt><dd>微软雅黑；时间码 Consolas；不实现 letter-spacing（GDI TextOutW 无字距控制）</dd>
+        <dt>圆角与描边</dt><dd>GdipCreatePath + AddArc 四角；描边 1px，悬停/聚焦叠层用 ARGB fill_round；封面遮罩环用合成表面色 1px 描边消除锯齿</dd>
+        <dt>渐变</dt><dd>LinearGradientBrush 仅用于 Logo（accent→accent-2）、详情 Banner（130° 两端 + 底部压暗）、封面占位（150° cover-top→cover-empty）、统计条/进度装饰；主按钮为平铺 accent_fill，不使用径向渐变</dd>
+        <dt>阴影</dt><dd>预烘 SDF 贴图九宫格（elevate）：菜单 / 弹窗 / 队列小窗 / Toast / 沉浸封面 / 详情封面；不做彩色扩散投影；弹层顶部 1px 内高光用 1px 细线</dd>
+        <dt>模糊</dt><dd>低分辨率 DIB（1/4）+ 三次 box blur（沉浸页背景，HALFTONE 放大）；不用 backdrop-filter / 亚克力</dd>
+        <dt>动效</dt><dd>anim.rs 固定帧时间驱动：页面与弹层 200ms（淡入 + 位移）/ 悬停 140ms / 歌词 240ms / Toast 140ms 入、160ms 出；动画期间整帧 paint_all，空闲 0 CPU；不实现贝塞尔逐帧曲线与退出动画</dd>
+        <dt>图标</dt><dd>Segoe Fluent Icons → Segoe MDL2 Assets；按墨迹框归一到 size×0.75；缺字形静默跳过；预览中的 SVG 仅为语义对照，实现禁止 SVG</dd>
+        <dt>文字</dt><dd>微软雅黑（CLEARTYPE_QUALITY=5）；时间码 Consolas；不实现 letter-spacing（GDI TextOutW 无字距控制）；渐变/图片上的文字用 COLORREF 预混，不依赖 alpha</dd>
+        <dt>原型演示专用</dt><dd>封面彩色渐变与沉浸页径向背景仅用于原型观感模拟；真实实现为 WIC 解码封面 + 灰阶占位 + 模糊封面位图</dd>
       </dl>
+    </div>
+    <div class="panel spec-section" id="sp-check">
+      <h4>验收清单（可执行）</h4>
+      <ul class="spec-check">
+        <li>深浅主题 × 5 强调色下：正文 / 次级 / 占位文字对比达标，accent_text 可读，主按钮 on_accent 可读。</li>
+        <li>页面切换有 200ms 淡入 + 10px 上滑；设置分页只淡入右侧内容区，侧栏不抖动；弹层 6px 上移 + 淡入。</li>
+        <li>所有可交互控件悬停 140ms 淡入、按下反馈、禁用 40% 且无 hover；键盘焦点可见。</li>
+        <li>歌曲行：悬停显示「⋯」更多（替代时长）；当前曲竖条 + accent_text 标题；多选 accent-soft；Playlist 行尾 X 仅悬停出现。</li>
+        <li>队列小窗可清空/关闭，整页可选中/拖拽插入线；队列为空时清空与保存按钮禁用。</li>
+        <li>搜索：有结果分组卡片 + 表格；无结果显示空态（清空搜索 / 返回首页）；Ctrl+F 聚焦搜索框。</li>
+        <li>沉浸页：封面驱动背景、元信息 chip、当前句 23/700、双语译文、进度/控制悬停、右下角歌词模式可展开/收起。</li>
+        <li>设置：6 分页侧栏（媒体库 / 外观 / 播放 / 快捷键 / 音频 / 关于）；快捷键独立一页；主题预览卡片、密度、色板、恢复上次播放位置文案、扫描进度均可用。</li>
+        <li>1200×800 常态与峰值 Private Bytes &lt; 20MB，空闲 CPU ≈0；封面缓存 ≤24 张；缩略图失败不影响显示。</li>
+        <li>960×640 最小窗口无重叠：页头按钮、表格、队列小窗、弹层均在视口内。</li>
+      </ul>
     </div>
     <div class="panel">
       <h4>这是一个「可执行规范」</h4>
-      <p style="font-size:12px;color:var(--t2);line-height:1.9">改版时先改本文件中的令牌与组件（CSS 变量 / 段落），再对照 <code style="font-family:var(--mono);color:var(--accent-text)">src/theme.rs</code> 与 <code style="font-family:var(--mono);color:var(--accent-text)">src/layout.rs</code> 落值。新页面优先复用页头、按钮、列表行、空态、弹层五个可直接复制的结构片段；没有设计过的交互不进入实现。</p>
+      <p style="font-size:12px;color:var(--t2);line-height:1.9">改版时先改本文件中的令牌与组件（CSS 变量 / 段落），再对照 <code style="font-family:var(--mono);color:var(--accent-text)">src/theme.rs</code>、<code style="font-family:var(--mono);color:var(--accent-text)">src/layout.rs</code>、<code style="font-family:var(--mono);color:var(--accent-text)">src/ui/widgets.rs</code> 与 <code style="font-family:var(--mono);color:var(--accent-text)">src/anim.rs</code> 落值；没有设计过的交互不进入实现，无法在 GDI/GDI+ 落地的效果不进入原型。</p>
     </div>`
 };
 function switchHtml(key){
@@ -2195,7 +2610,7 @@ function syncSettingControls(){
   });
   const label = $('#accentName');
   if (label){ label.textContent = '当前：' + ACCENTS.find(a => a[0] === uiState.accent)[1]; }
-  $$('.seg[data-seg="theme"] button').forEach(b => b.classList.toggle('on', b.dataset.val === uiState.theme || (b.dataset.val === 'system' && false)));
+  $$('.theme-card').forEach(c => c.classList.toggle('on', c.dataset.themeOpt === (settingsData.theme || uiState.theme)));
   $$('.seg[data-seg="density"] button').forEach(b => b.classList.toggle('on', b.dataset.val === uiState.density));
   $$('.switch[data-switch]').forEach(s => { s.classList.toggle('on', !!settingsData[s.dataset.switch]); s.setAttribute('aria-checked', !!settingsData[s.dataset.switch]); });
 }
@@ -2207,6 +2622,24 @@ function closeSettings(){ $('#settings').classList.remove('show'); }
 $('#setClose').addEventListener('click', closeSettings);
 $$('.set-nav').forEach(n => n.addEventListener('click', () => renderSettings(n.dataset.page)));
 $('#setMain').addEventListener('click', e => {
+  const tocA = e.target.closest('.spec-toc a');
+  if (tocA){
+    e.preventDefault();
+    const target = document.querySelector(tocA.getAttribute('href'));
+    if (target) target.scrollIntoView({ block:'start' });
+    return;
+  }
+  const tOpt = e.target.closest('[data-theme-opt]');
+  if (tOpt){
+    const val = tOpt.dataset.themeOpt;
+    settingsData.theme = val;
+    uiState.theme = val === 'system'
+      ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+      : val;
+    applyTheme(); syncSettingControls();
+    toast('主题：' + ({ light:'浅色', dark:'深色', system:'跟随系统' })[val]);
+    return;
+  }
   const segBtn = e.target.closest('.seg:not(.static) button');
   if (segBtn){
     const seg = segBtn.closest('.seg'), key = seg.dataset.seg;
@@ -2266,8 +2699,24 @@ $('#setMain').addEventListener('click', e => {
   const setBtn = e.target.closest('[data-set]');
   if (setBtn){
     const act = setBtn.dataset.set;
-    if (act === 'scan') toast('开始扫描…');
-    if (act === 'clear-hk'){ settingsData.hotkeys.forEach(h => h[1] = '未设置'); renderSettings('playback'); toast('已清空全部快捷键'); }
+    if (act === 'scan'){
+      const line = $('#scanLine'), bar = $('#scanBar'), txt = $('#scanTxt');
+      if (line && bar && txt){
+        line.style.display = 'flex';
+        let v = 0;
+        clearInterval(scanTimer);
+        bar.style.width = '0%';
+        txt.textContent = '正在扫描… 0 / 324';
+        scanTimer = setInterval(() => {
+          v = Math.min(100, v + 4 + Math.random() * 9);
+          bar.style.width = v + '%';
+          txt.textContent = v >= 100 ? '扫描完成 · 324 首' : `正在扫描… ${Math.round(324 * v / 100)} / 324`;
+          if (v >= 100){ clearInterval(scanTimer); toast('扫描完成：新增 0 首，更新 0 首'); }
+        }, 110);
+      }
+      toast('开始扫描…');
+    }
+    if (act === 'clear-hk'){ settingsData.hotkeys.forEach(h => h[1] = '未设置'); renderSettings('shortcuts'); toast('已清空全部快捷键'); }
     if (act === 'device'){ settingsData.device = settingsData.device === '系统默认' ? '扬声器 (Realtek)' : '系统默认'; setBtn.textContent = settingsData.device; toast('输出设备已切换'); }
     if (act === 'add-folder') toast('选择文件夹（原型）');
     if (act === 'rm-folder') toast('已移除文件夹');
